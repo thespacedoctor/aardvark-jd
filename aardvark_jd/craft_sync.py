@@ -318,6 +318,9 @@ class craft_sync(object):
         """
         folderId = self.renamer.linked_folder(idKey, name, categoryFolderId)
         if folderId is None:
+            if self.renamer.find_by_name(idKey, categoryFolderId, name) is None:
+                # ANY FOLDER WITH THIS NAME IS ANOTHER ID'S, SO IT MUST NOT BE ADOPTED
+                self.folderIndex.pop((categoryFolderId, name), None)
             return self._ensure_folder("id", idKey, name, parentFolderId=categoryFolderId)
         # THE FOLDER'S OWN NAME, NOT `name`: A FOLDER THAT COULD NOT BE RENAMED
         # IS STILL FOUND BY THE NAME RECORDED IN ITS LINK.
@@ -721,7 +724,7 @@ class craft_sync(object):
         - ``docRef`` -- a `_DocumentRef`: the entity's Craft document id, plus its title and containing folder id where a link-row `POST /blocks` 404 should be recovered by creating a fresh document, or both `None` where a preceding content read already guards the id.
         - ``folderPath`` -- the entity's own absolute folder path, linked to from the row
         - ``forceRewrite`` -- skip the unchanged-markdown fast path, because the document's whole body (and so the row's prior block) was just wiped by `_write_index_content`. Pass that method's return value straight through; the two are coupled in both directions. Default `False`.
-        - ``todoistEntityType`` -- the entity's `todoist_links` type (`entityKey` is shared between the two tables), or `None` if this entity is never mirrored to Todoist - only IDs are. Default `None`.
+        - ``todoistEntityType`` -- the entity's `todoist_links` type (`entityKey` is shared between the two tables), or `None` to leave the Todoist link out of the row. Todoist mirrors project IDs, the areas and categories of the `areas` domain, and the container projects that hold them, but only an ID's index document passes a type here. Default `None`.
         """
         documentId = docRef.documentId
         hookmarkUrl = doc_links.hookmark_url(folderPath)

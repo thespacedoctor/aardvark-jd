@@ -1026,7 +1026,9 @@ def finish_craft_folder_move(dbConn, idKey):
     dbConn.commit()
 
 
-def upsert_todoist_link(dbConn, entityType, entityKey, todoistProjectId=None, todoistUrl=None, description=None):
+def upsert_todoist_link(
+    dbConn, entityType, entityKey, todoistProjectId=None, todoistUrl=None, description=None, clearDescription=False,
+):
     """
     *record or refresh an entity's linked Todoist project*
 
@@ -1038,19 +1040,23 @@ def upsert_todoist_link(dbConn, entityType, entityKey, todoistProjectId=None, to
     **Key Arguments:**
 
     - ``dbConn`` -- an open SQLite connection
-    - ``entityType`` -- `'area'` or `'category'` (under `03 AREAS`), or `'id'` (under `02 PROJECTS`)
-    - ``entityKey`` -- the entity's key: an `area_id`/`category_id`/`id_id` cast to text
+    - ``entityType`` -- `'area'` or `'category'` (under `03 AREAS`), `'id'` (under `02 PROJECTS`), or `'container'`
+    - ``entityKey`` -- the entity's key: an `area_id`/`category_id`/`id_id` cast to text, or the container's key
     - ``todoistProjectId`` -- the linked Todoist project's id, if any. Default `None`.
     - ``todoistUrl`` -- the linked Todoist project's shareable URL, if any. Default `None`.
     - ``description`` -- the project's last-written description, if any. Default `None`.
+    - ``clearDescription`` -- forget the stored description, because the link now points at a project it was never written to. Default `False`.
     """
+    descriptionSql = (
+        "excluded.description" if clearDescription else "COALESCE(excluded.description, todoist_links.description)"
+    )
     dbConn.execute(
         "INSERT INTO todoist_links(entity_type, entity_key, todoist_project_id, todoist_url, description) "
         "VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT(entity_type, entity_key) DO UPDATE SET "
         "todoist_project_id = COALESCE(excluded.todoist_project_id, todoist_links.todoist_project_id), "
         "todoist_url = COALESCE(excluded.todoist_url, todoist_links.todoist_url), "
-        "description = COALESCE(excluded.description, todoist_links.description), "
+        f"description = {descriptionSql}, "
         "synced_at = strftime('%Y-%m-%d %H:%M:%S','now')",
         (entityType, entityKey, todoistProjectId, todoistUrl, description),
     )

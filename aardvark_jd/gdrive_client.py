@@ -38,8 +38,17 @@ _TOKEN_EXPIRY_MARGIN_SECONDS = 60
 
 
 class GDriveApiError(Exception):
-    """*raised when the Google Drive API returns a non-2xx response*"""
-    pass
+    """
+    *raised when the Google Drive API returns a non-2xx response*
+
+    `statusCode` is `None` for a failed token refresh. Google answers `400`
+    for a revoked token, and that must not read as a problem with one folder.
+    """
+
+    def __init__(self, message, statusCode=None, isLimitExceeded=False):
+        super().__init__(message)
+        self.statusCode = statusCode
+        self.isLimitExceeded = isLimitExceeded
 
 
 class GDriveClient(object):
@@ -129,7 +138,8 @@ class GDriveClient(object):
         )
         if not response.ok:
             raise GDriveApiError(
-                f"google drive {method} {path} failed ({response.status_code}): {response.text}"
+                f"google drive {method} {path} failed ({response.status_code}): {response.text}",
+                statusCode=response.status_code, isLimitExceeded=http_retry.is_limit_exceeded(response),
             )
         if not response.content:
             return {}

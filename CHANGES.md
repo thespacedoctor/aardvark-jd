@@ -4,8 +4,11 @@ g
 **Unreleased**
 
 - **FEATURE:** `aardvark rename <ref> <title>` changes the title of an ID or project, and renames its folder, its index entry and its item in every mirror. In Craft, which cannot rename a folder, the contents move into a new folder and the old one is deleted once it is confirmed empty.
-- **ENHANCEMENT:** a sync that cannot give an item its new name leaves it alone, keeps its link, and reports it with the drift reason `not-renamed`.
+- **ENHANCEMENT:** a sync that cannot give an item its new name leaves it alone, keeps its link, and reports it with the drift reason `not-renamed`. An expired token, a rate limit or an outage still ends that mirror's sync and is recorded as such.
+- **ENHANCEMENT:** the stored reason for a failed or incomplete sync is now short. It gives the number of items and the first message, and cuts long API responses.
 - **ENHANCEMENT:** changing `system.name` in the settings file now renames the system's root Todoist project and root Google Drive folder at the next sync, instead of creating a second one. Todoist needs one sync with this version first, to record its root project.
+- **FIXED:** a Todoist project is linked as soon as it is created, so a sync that fails straight afterwards no longer leads to a second project when the item is renamed.
+- **FIXED:** a sync no longer adopts a Google Drive folder, Todoist project or Craft ID folder by name if it is already linked to another item. It also ignores archived and deleted Todoist projects.
 - **FIXED:** `archive` forgets the cached Dropbox links of the archived folder only. A `_` or `%` in the folder name could also match its neighbors.
 - **FIXED:** `set_emoji` and `repair_emoji` no longer make the next sync create a second Google Drive folder or Todoist project. Linked items are found by their stored ID and renamed in place.
 - **ENHANCEMENT:** CI skips the test and check workflows when a change touches only `CHANGES.md`.

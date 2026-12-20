@@ -25,7 +25,7 @@ Author
 
 from urllib.parse import parse_qs, urlsplit
 
-from aardvark_jd import db
+from aardvark_jd import db, http_retry, link_claims
 from aardvark_jd.craft_client import CraftApiError
 
 
@@ -118,7 +118,8 @@ class craft_rename(object):
 
         Craft gives a folder a different permanent id once the app first
         syncs it, so a stored id can be stale while the folder is still
-        there. The name recorded in the row's deep link finds it then.
+        there. The name recorded in the row's deep link finds it then,
+        unless the folder with that name belongs to another ID.
 
         **Key Arguments:**
 
@@ -135,11 +136,37 @@ class craft_rename(object):
         if folderId in self.folderPlaces:
             return folderId if self.folderPlaces[folderId][0] == parentFolderId else None
         recordedNames = parse_qs(urlsplit(link["craft_url"] or "").query).get("title") or [None]
-        return self.folderIndex.get((parentFolderId, recordedNames[0]))
+        return self.find_by_name(link["entity_key"], parentFolderId, recordedNames[0])
+
+    def find_by_name(self, idKey, parentFolderId, name):
+        """
+        *the folder with this place and name, unless it is linked to another ID*
+
+        A folder shared by two IDs would have its contents moved into the
+        new folder of one of them, and would then be deleted.
+
+        **Key Arguments:**
+
+        - ``idKey`` -- the ID's `id_id`, cast to text
+        - ``parentFolderId`` -- the category's Craft folder id
+        - ``name`` -- the folder name to look for
+
+        **Return:**
+
+        - ``folderId`` -- the folder's id, or `None`
+        """
+        folderId = self.folderIndex.get((parentFolderId, name))
+        if folderId is None or link_claims.is_claimed_by_another(self.dbConn, "craft", folderId, "id", idKey):
+            return None
+        return folderId
 
     def _finish_move(self, idKey, parentFolderId):
         """
         *empty an ID's old folder into its current one, and delete the old folder once it is empty*
+
+        A refusal of this one move becomes a warning. An expired token, a
+        rate limit or an outage ends the sync instead. Either way the
+        `id:previous` row stays, so the next sync carries on from there.
 
         **Key Arguments:**
 
@@ -176,9 +203,12 @@ class craft_rename(object):
                 self.client.delete_folder(oldFolderId)
                 self._forget_folder(oldFolderId)
         except CraftApiError as error:
+            # NO STATUS CODE MEANS AN ANSWER THAT COULD NOT BE READ, NOT A FAILED REQUEST
+            if error.statusCode is not None and not http_retry.is_item_error(error):
+                raise
             self.warnings.append(
                 f"the old folder '{self._name_of(oldFolderId)}' was kept, because its contents "
-                f"could not all be moved - {_TRY_AGAIN}: {error}"
+                f"could not all be moved - {_TRY_AGAIN}: {http_retry.shorten(error)}"
             )
             return False
 

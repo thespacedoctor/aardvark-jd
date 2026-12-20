@@ -353,7 +353,7 @@ def test_a_refused_drive_rename_keeps_the_link_and_warns(seeded):
     conn, client, settings = seeded
     _sync(conn, settings)
     folderId, before = _linked_id(conn), dict(client.folders)
-    client.renameError = GDriveApiError("google drive PATCH failed (403): denied")
+    client.renameError = GDriveApiError("google drive PATCH failed (403): " + "x" * 5000, statusCode=403)
 
     _rename_cardiologist(conn)
     summary = _sync(conn, settings)
@@ -361,6 +361,7 @@ def test_a_refused_drive_rename_keeps_the_link_and_warns(seeded):
     assert client.folders == before
     assert _linked_id(conn) == folderId
     assert "403" in summary["warnings"][0]
+    assert len(summary["warnings"][0]) < 500
 
 
 def test_a_changed_system_name_renames_the_root_drive_folder(seeded):
@@ -374,3 +375,112 @@ def test_a_changed_system_name_renames_the_root_drive_folder(seeded):
     assert set(client.folders) == set(before)
     changed = [(before[fid][0], client.folders[fid][0]) for fid in before if client.folders[fid] != before[fid]]
     assert changed == [("Test", "Renamed")]
+
+
+@pytest.mark.parametrize("error", [
+    GDriveApiError("failed (401)", statusCode=401),
+    GDriveApiError("failed (429)", statusCode=429),
+    GDriveApiError("failed (503)", statusCode=503),
+    GDriveApiError("failed (403): rateLimitExceeded", statusCode=403, isLimitExceeded=True),
+    GDriveApiError("google drive token refresh failed (400): invalid_grant"),
+])
+def test_an_account_wide_drive_error_during_a_rename_ends_the_sync(seeded, error):
+    """*a dead token or a rate limit is not something wrong with one folder*"""
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    folderId = _linked_id(conn)
+    client.renameError = error
+    _rename_cardiologist(conn)
+
+    with pytest.raises(GDriveApiError):
+        _sync(conn, settings)
+
+    assert _linked_id(conn) == folderId
+
+
+def _add_second_id(conn):
+    add_id(log=log, dbConn=conn, domain="areas", categoryRef="A11", title="Dentist", description="d").get()
+    return str(db.get_id(conn, "areas", 11, 11)["id_id"])
+
+
+def test_a_folder_linked_to_another_id_is_not_adopted_by_name(seeded):
+    """*otherwise the two IDs share one folder, and rename it back and forth on every sync*"""
+    conn, client, settings = seeded
+    dentistKey = _add_second_id(conn)
+    _sync(conn, settings)
+    dentistId = db.get_gdrive_link(conn, "id", dentistKey)["gdrive_folder_id"]
+    # BY HAND: THE FIRST FOLDER IS DELETED, AND THE SECOND IS GIVEN ITS NAME
+    del client.folders[_linked_id(conn)]
+    client.folders[dentistId] = ("A11.10 cardiologist", client.folders[dentistId][1])
+
+    _sync(conn, settings)
+
+    assert _linked_id(conn) != dentistId
+    assert client.folders[_linked_id(conn)][0] == "A11.10 cardiologist"
+    assert client.folders[dentistId][0] == "A11.11 dentist"
+    settled = dict(client.folders)
+    _sync(conn, settings)
+    assert client.folders == settled
+
+
+def test_an_unlinked_namesake_is_adopted_when_another_is_linked_elsewhere(seeded):
+    conn, client, settings = seeded
+    dentistKey = _add_second_id(conn)
+    _sync(conn, settings)
+    dentistId = db.get_gdrive_link(conn, "id", dentistKey)["gdrive_folder_id"]
+    categoryFolderId = client.folders[dentistId][1]
+    del client.folders[_linked_id(conn)]
+    del client.folders[dentistId]
+    handMadeId = client.seed("A11.10 cardiologist", categoryFolderId)
+    client.folders[dentistId] = ("A11.10 cardiologist", categoryFolderId)
+
+    _sync(conn, settings)
+
+    assert _linked_id(conn) == handMadeId
+
+
+def test_a_link_left_by_a_removed_entity_does_not_block_drive_adoption(seeded):
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    folderId = _linked_id(conn)
+    db.delete_entity_links(conn, "id", str(db.get_id(conn, "areas", 11, 10)["id_id"]))
+    db.upsert_gdrive_link(conn, "id", "9999", gdriveFolderId=folderId)
+    db.upsert_gdrive_link(conn, "system_folder", "areas.99.01_inbox", gdriveFolderId=folderId)
+
+    _sync(conn, settings)
+
+    assert _linked_id(conn) == folderId
+
+
+def test_a_folder_moved_by_hand_to_another_category_can_be_adopted_there(seeded):
+    """*its old ID no longer follows it there, so that link is stale and must not block the new one*"""
+    conn, client, settings = seeded
+    add_category(log=log, dbConn=conn, domain="areas", areaRef="A10", title="Therapy", description="d").get()
+    add_id(log=log, dbConn=conn, domain="areas", categoryRef="A12", title="Physio", description="d").get()
+    _sync(conn, settings)
+    physioKey = str(db.get_id(conn, "areas", 12, 10)["id_id"])
+    movedId = db.get_gdrive_link(conn, "id", physioKey)["gdrive_folder_id"]
+    del client.folders[_linked_id(conn)]
+    client.folders[movedId] = ("A11.10 cardiologist", _linked_id(conn, "category"))
+
+    _sync(conn, settings)
+
+    assert _linked_id(conn) == movedId
+    newPhysioId = db.get_gdrive_link(conn, "id", physioKey)["gdrive_folder_id"]
+    assert client.folders[newPhysioId][0] == "A12.10 physio"
+
+
+def test_a_namesake_is_still_found_after_the_linked_folder_is_renamed_away(seeded):
+    """*the index holds one folder per name, so renaming that one must not hide the other*"""
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    categoryFolderId, cardiologistId = _linked_id(conn, "category"), _linked_id(conn)
+    dentistKey = _add_second_id(conn)
+    handMadeId = client.seed("A11.11 dentist", categoryFolderId)
+    del client.folders[cardiologistId]
+    client.folders[cardiologistId] = ("A11.11 dentist", categoryFolderId)
+
+    _sync(conn, settings)
+
+    assert client.folders[cardiologistId][0] == "A11.10 cardiologist"
+    assert db.get_gdrive_link(conn, "id", dentistKey)["gdrive_folder_id"] == handMadeId

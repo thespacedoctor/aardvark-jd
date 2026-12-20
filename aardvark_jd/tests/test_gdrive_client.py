@@ -275,3 +275,30 @@ def test_a_rate_limit_403_is_retried_but_a_permission_403_is_not(client, monkeyp
 
 def test_folder_url_is_built_from_the_id():
     assert GDriveClient.folder_url("abc") == "https://drive.google.com/drive/folders/abc"
+
+
+@pytest.mark.parametrize("reason,isLimitExceeded", [
+    ("userRateLimitExceeded", True), ("dailyLimitExceeded", True), ("insufficientFilePermissions", False),
+])
+def test_an_api_error_says_whether_a_403_is_a_limit(client, monkeypatch, reason, isLimitExceeded):
+    _mock_token(monkeypatch)
+    monkeypatch.setattr(
+        requests.Session, "request",
+        lambda self, method, url, **kwargs: FakeResponse(
+            status_code=403, json_body={"error": {"errors": [{"reason": reason}]}}, text=reason,
+        ),
+    )
+    with pytest.raises(GDriveApiError) as raised:
+        client.rename_folder("folder-1", "new")
+    assert raised.value.statusCode == 403
+    assert raised.value.isLimitExceeded is isLimitExceeded
+
+
+def test_a_failed_token_refresh_carries_no_status_code(client, monkeypatch):
+    """*a revoked token answers 400, which must not read as a problem with the one folder being renamed*"""
+    monkeypatch.setattr(
+        requests.Session, "post", lambda self, url, **kwargs: FakeResponse(status_code=400, text="invalid_grant"),
+    )
+    with pytest.raises(GDriveApiError) as raised:
+        client.rename_folder("folder-1", "new")
+    assert raised.value.statusCode is None

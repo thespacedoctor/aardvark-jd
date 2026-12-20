@@ -34,7 +34,7 @@ Author
 : David Young
 """
 
-from aardvark_jd import codes, db, folders, http_retry
+from aardvark_jd import codes, db, folders, http_retry, link_claims
 from aardvark_jd.gdrive_client import GDriveApiError, GDriveClient
 
 # `root.index` IS DELIBERATELY ABSENT - IT HOLDS `aardvark.db`.
@@ -325,7 +325,8 @@ class gdrive_sync(object):
         inside `parentId`, and renamed in place if its name differs. A
         folder deleted or moved in Drive falls back to matching on the live
         listing, which keeps each sync self-healing: one the user made by
-        hand is adopted rather than shadowed by a duplicate.
+        hand is adopted rather than shadowed by a duplicate. A folder that
+        belongs to another entity is not adopted.
 
         **Key Arguments:**
 
@@ -338,7 +339,7 @@ class gdrive_sync(object):
 
         - ``folderId``, ``url`` -- the folder's Drive id and web URL
         """
-        children = self._children(parentId)
+        self._children(parentId)
         link = db.get_gdrive_link(self.dbConn, entityType, entityKey)
         linkedId = link["gdrive_folder_id"] if link else None
         if linkedId in self.childNames[parentId]:
@@ -346,8 +347,8 @@ class gdrive_sync(object):
             currentName, url = self.childNames[parentId][folderId]
             if currentName != name:
                 self._rename_folder(parentId, folderId, name)
-        elif name in children:
-            folderId, url = children[name]
+        elif adoptableId := self._find_by_name(entityType, entityKey, parentId, name):
+            folderId, url = adoptableId, self.childNames[parentId][adoptableId][1]
         else:
             folderId, url = self.client.create_folder(name, parentId=parentId)
             self._index_child(parentId, folderId, name, url)
@@ -363,12 +364,22 @@ class gdrive_sync(object):
         self.linkRowsWritten += 1
         return folderId, url
 
+    def _find_by_name(self, entityType, entityKey, parentId, name):
+        """*the id of a folder in this parent with this name that no other entity is linked to, or `None`*"""
+        for folderId, (childName, _url) in self.childNames[parentId].items():
+            if childName == name and not link_claims.is_claimed_by_another(
+                self.dbConn, "gdrive", folderId, entityType, entityKey,
+            ):
+                return folderId
+        return None
+
     def _rename_folder(self, parentId, folderId, name):
         """
         *rename a linked folder in place, or leave it alone and record a warning*
 
         Two folders are never merged: if another folder already has the new
-        name, neither is touched and the link stays on the original.
+        name, neither is touched and the link stays on the original. An
+        error that is not about this one folder ends the sync.
 
         **Key Arguments:**
 
@@ -386,8 +397,13 @@ class gdrive_sync(object):
         try:
             self.client.rename_folder(folderId, name)
         except GDriveApiError as error:
+            # DRIVE ANSWERS 403 BOTH FOR A FOLDER YOU MAY NOT EDIT AND FOR A RATE LIMIT
+            isRefused = error.statusCode == 403 and not error.isLimitExceeded
+            if not (isRefused or http_retry.is_item_error(error)):
+                raise
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}' - run `aardvark craft_sync` to try again: {error}"
+                f"'{currentName}' was not renamed to '{name}' - run `aardvark craft_sync` to try again: "
+                f"{http_retry.shorten(error)}"
             )
             return
         if self.childIndex[parentId].get(currentName) == (folderId, url):

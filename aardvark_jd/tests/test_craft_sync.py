@@ -1175,10 +1175,9 @@ def test_an_old_craft_folder_is_kept_when_it_cannot_be_listed(
 
     monkeypatch.setattr(fakeClient, "folder_documents", fail)
     _retitle(dbConn)
-    summary = _craft(dbConn, craftSettings)
+    with pytest.raises(CraftApiError):
+        _craft(dbConn, craftSettings)
     assert fakeClient.foldersDeleted == []
-    assert "500" in summary["warnings"][0]
-    assert "run `aardvark craft_sync` to try again" in summary["warnings"][0]
 
     monkeypatch.setattr(fakeClient, "folder_documents", realListing)
     _craft(dbConn, craftSettings)
@@ -1377,3 +1376,71 @@ def test_a_new_craft_folder_left_by_a_killed_sync_is_untouched_until_the_user_de
     fakeClient.folders = [folder for folder in fakeClient.folders if folder[0] != orphanId]
     _craft(dbConn, craftSettings)
     _assert_everything_moved(dbConn, fakeClient, syncedId)
+
+
+@pytest.mark.parametrize("method", ["retitle_document", "move_documents", "move_folders", "delete_folder"])
+@pytest.mark.parametrize("statusCode", [401, 429, 503])
+def test_an_account_wide_craft_error_ends_the_sync_and_the_move_resumes(
+    dbConn, craftSettings, fakeClient, syncedId, monkeypatch, method, statusCode,
+):
+    real = getattr(fakeClient, method)
+
+    def fail(*_args):
+        raise CraftApiError(f"craft API failed ({statusCode})", statusCode=statusCode)
+
+    monkeypatch.setattr(fakeClient, method, fail)
+    _retitle(dbConn)
+    with pytest.raises(CraftApiError):
+        _craft(dbConn, craftSettings)
+    assert fakeClient.foldersDeleted == []
+    assert _id_link(dbConn, "id:previous")["craft_folder_id"] == syncedId["folder"]
+
+    monkeypatch.setattr(fakeClient, method, real)
+    summary = _craft(dbConn, craftSettings)
+    assert summary["warnings"] == []
+    _assert_everything_moved(dbConn, fakeClient, syncedId)
+
+
+def test_a_refused_craft_move_warns_with_a_short_message(dbConn, craftSettings, fakeClient, syncedId, monkeypatch):
+    def refuse(_folderIds, _parentFolderId):
+        raise CraftApiError("craft API PUT /folders/move failed (400): " + "x" * 5000, statusCode=400)
+
+    monkeypatch.setattr(fakeClient, "move_folders", refuse)
+    _retitle(dbConn)
+    summary = _craft(dbConn, craftSettings)
+
+    assert fakeClient.foldersDeleted == []
+    assert "A11.10 cardiologist" in summary["warnings"][0]
+    assert "run `aardvark craft_sync` to try again" in summary["warnings"][0]
+    assert len(summary["warnings"][0]) < 500
+
+
+@pytest.mark.parametrize("isRenamed", [False, True])
+def test_a_craft_folder_linked_to_another_id_is_not_taken_by_name(
+    dbConn, craftSettings, fakeClient, syncedId, isRenamed,
+):
+    """*a shared folder would have its contents moved into one ID's new folder, and then be deleted*"""
+    add_id(log=log, dbConn=dbConn, domain="areas", categoryRef="A11", title="Dentist", description="d").get()
+    _craft(dbConn, craftSettings)
+    dentistKey = str(db.get_id(dbConn, "areas", 11, 11)["id_id"])
+    dentistFolderId = db.get_craft_link(dbConn, "id", dentistKey)["craft_folder_id"]
+    teethId, _url = fakeClient.create_document("teeth", folderId=dentistFolderId)
+    # BY HAND: THE FIRST FOLDER IS DELETED, AND THE SECOND IS GIVEN ITS NAME
+    fakeClient.folders = [
+        (fid, "A11.10 cardiologist" if fid == dentistFolderId else name, parent)
+        for fid, name, parent in fakeClient.folders if fid != syncedId["folder"]
+    ]
+    if isRenamed:
+        _retitle(dbConn)
+
+    _craft(dbConn, craftSettings)
+
+    firstName = "A11.10 heart clinic" if isRenamed else "A11.10 cardiologist"
+    firstId = _id_link(dbConn)["craft_folder_id"]
+    secondId = db.get_craft_link(dbConn, "id", dentistKey)["craft_folder_id"]
+    assert _folders(fakeClient)[firstId][0] == firstName
+    assert _folders(fakeClient)[secondId][0] == "A11.11 dentist"
+    assert _documents(fakeClient)[teethId] == ("teeth", secondId)
+    settled = _folders(fakeClient)
+    _craft(dbConn, craftSettings)
+    assert _folders(fakeClient) == settled

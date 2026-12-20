@@ -98,6 +98,13 @@ def summary_warnings(summary):
     return [str(warning) for warning in summary.get("warnings") or []]
 
 
+def _drift_reason(warnings):
+    """*one short reason for a drift marker: how many items are affected, and the first one's message*"""
+    if len(warnings) == 1:
+        return warnings[0]
+    return f"{len(warnings)} items were not fully renamed; first: {warnings[0]}"
+
+
 def classify_failure(error):
     """
     *the reason class a drift marker records for a failed mirror*
@@ -542,15 +549,17 @@ def run_mirrors(log, dbConn, settings, announce=None):
             if isinstance(error, http_retry.BackoffBudgetExhausted):
                 abandoned = True
             log.warning("%s sync failed (%s): %s", mirror, failureClass, error)
-            db.record_sync_failure(dbConn, mirror, str(error), failureClass)
-            failures.append((mirror, str(error), failureClass))
+            reason = http_retry.shorten(error)
+            db.record_sync_failure(dbConn, mirror, reason, failureClass)
+            failures.append((mirror, reason, failureClass))
         else:
             warnings = summary_warnings(summary)
             if not warnings:
                 db.record_sync_success(dbConn, mirror)
                 continue
-            reason = "; ".join(warnings)
-            log.warning("%s synced with warnings: %s", mirror, reason)
+            # THE LOG NAMES EVERY ITEM. THE MARKER IS PRINTED BY EACH LATER COMMAND.
+            log.warning("%s synced with warnings: %s", mirror, "; ".join(warnings))
+            reason = _drift_reason(warnings)
             db.record_sync_failure(dbConn, mirror, reason, NOT_RENAMED)
             failures.append((mirror, reason, NOT_RENAMED))
 

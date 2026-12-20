@@ -31,7 +31,7 @@ Author
 : David Young
 """
 
-from aardvark_jd import db, doc_links, dropbox_client, folders, http_retry
+from aardvark_jd import db, doc_links, dropbox_client, folders, http_retry, link_claims
 from aardvark_jd.dropbox_client import DropboxClient
 from aardvark_jd.todoist_client import TodoistApiError, TodoistClient
 
@@ -121,15 +121,15 @@ class todoist_sync(object):
         self.log.debug("starting the ``get`` method")
 
         self._load_project_index()
-        rootId = self._ensure_container("workspace", None, self.systemName)
+        rootId = self._ensure_project(_CONTAINER_TYPE, "workspace", None, self.systemName)
 
-        areasParentId = self._ensure_container(
-            _AREAS_ROOT_KEY, rootId, self._domain_root_name(_AREAS_ROOT_KEY),
+        areasParentId = self._ensure_project(
+            _CONTAINER_TYPE, _AREAS_ROOT_KEY, rootId, self._domain_root_name(_AREAS_ROOT_KEY),
         )
         self._sync_areas_domain(areasParentId)
 
-        projectsParentId = self._ensure_container(
-            _PROJECTS_ROOT_KEY, rootId, self._domain_root_name(_PROJECTS_ROOT_KEY),
+        projectsParentId = self._ensure_project(
+            _CONTAINER_TYPE, _PROJECTS_ROOT_KEY, rootId, self._domain_root_name(_PROJECTS_ROOT_KEY),
         )
         self._sync_projects_domain(projectsParentId)
 
@@ -205,11 +205,14 @@ class todoist_sync(object):
 
         Matching on the live account keeps a sync self-healing: a project
         deleted or moved by hand is recreated, and `todoist_links` is never
-        the sole source of truth for "does this project already exist".
+        the sole source of truth for "does this project already exist". An
+        archived or deleted project counts as gone.
         """
         self.projectIndex = {}
         self.projectPlaces = {}
         for project in self.client.list_projects():
+            if project.get("is_archived") or project.get("is_deleted"):
+                continue
             self._index_project(project["id"], project.get("parent_id"), project["name"])
 
     def _index_project(self, projectId, parentId, name):
@@ -217,34 +220,18 @@ class todoist_sync(object):
         self.projectIndex[(parentId, name)] = projectId
         self.projectPlaces[projectId] = (parentId, name)
 
-    def _ensure_container(self, containerKey, parentId, name):
-        """
-        *find or create one of the projects that hold the mirror, and record its link*
-
-        **Key Arguments:**
-
-        - ``containerKey`` -- `"workspace"`, or the PARA root's `system_folders.folder_key`
-        - ``parentId`` -- the parent project's id, or `None` for a top-level project
-        - ``name`` -- the project's name
-
-        **Return:**
-
-        - ``projectId`` -- the project's id
-        """
-        projectId = self._ensure_project(_CONTAINER_TYPE, containerKey, parentId, name)
-        db.upsert_todoist_link(
-            self.dbConn, _CONTAINER_TYPE, containerKey,
-            todoistProjectId=projectId, todoistUrl=self.client.project_url(projectId),
-        )
-        return projectId
-
     def _ensure_project(self, entityType, entityKey, parentId, name):
         """
         *find the entity's Todoist project and give it this name, otherwise create it*
 
         The project recorded in `todoist_links` is used while it is still
         under `parentId`, and renamed in place if its name differs. One
-        deleted or moved in Todoist falls back to matching by name.
+        deleted or moved in Todoist falls back to matching by name, which
+        skips a project that belongs to another entity.
+
+        A created or adopted project is linked at once. The description
+        update that follows can fail, and a project with no link would be
+        duplicated if its entity were renamed before the next sync.
 
         **Key Arguments:**
 
@@ -266,12 +253,27 @@ class todoist_sync(object):
                     self._rename_project(linkedId, name)
                 return linkedId
 
-        projectId = self.projectIndex.get((parentId, name))
+        projectId = self._find_by_name(entityType, entityKey, parentId, name)
         if projectId is None:
             projectId = self.client.create_project(name, parentId=parentId)
             self._index_project(projectId, parentId, name)
             self.projectsCreated += 1
+        # THE STORED DESCRIPTION WAS WRITTEN TO ANOTHER PROJECT. LEFT IN PLACE,
+        # IT WOULD MAKE `_sync_entity` SKIP WRITING IT TO THIS ONE.
+        db.upsert_todoist_link(
+            self.dbConn, entityType, entityKey,
+            todoistProjectId=projectId, todoistUrl=self.client.project_url(projectId), clearDescription=True,
+        )
         return projectId
+
+    def _find_by_name(self, entityType, entityKey, parentId, name):
+        """*the id of a project with this place and name that no other entity is linked to, or `None`*"""
+        for projectId, place in self.projectPlaces.items():
+            if place == (parentId, name) and not link_claims.is_claimed_by_another(
+                self.dbConn, "todoist", projectId, entityType, entityKey,
+            ):
+                return projectId
+        return None
 
     def _rename_project(self, projectId, name):
         """
@@ -279,6 +281,7 @@ class todoist_sync(object):
 
         Two projects are never merged: if another project already has the
         new name, neither is touched and the link stays on the original.
+        An error that is not about this one project ends the sync.
 
         **Key Arguments:**
 
@@ -295,8 +298,11 @@ class todoist_sync(object):
         try:
             self.client.rename_project(projectId, name)
         except TodoistApiError as error:
+            if not http_retry.is_item_error(error):
+                raise
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}' - run `aardvark craft_sync` to try again: {error}"
+                f"'{currentName}' was not renamed to '{name}' - run `aardvark craft_sync` to try again: "
+                f"{http_retry.shorten(error)}"
             )
             return
         if self.projectIndex.get((parentId, currentName)) == projectId:

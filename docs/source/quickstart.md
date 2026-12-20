@@ -285,7 +285,9 @@ warning: gdrive: 'A11.10 cardiologist' was not renamed to 'A11.10 heart clinic',
 
 Rename or move the other item in that service, then run `aardvark craft_sync`. In Craft, the other folder can be an empty one that an interrupted sync left behind. If it is empty, you can delete it by hand.
 
-You get a different warning if an old Craft folder could not be emptied. In that case, run `aardvark craft_sync` to try again. The next background sync also tries again.
+You get a different warning if an old Craft folder could not be emptied, or if Google Drive or Todoist refused the new name. In that case, run `aardvark craft_sync` to try again. The next background sync also tries again.
+
+If more than one item has a problem, the warning gives the number of items and the message for the first one. An expired token, a rate limit, or a service that is down is not a problem with one item. It ends the sync for that service, and the warning says that the last sync failed.
 
 ## Archiving an area, category or project
 

@@ -29,7 +29,11 @@ from aardvark_jd import http_retry
 
 
 class TodoistApiError(Exception):
-    pass
+    """*an unsuccessful Todoist API response, with its HTTP status code*"""
+
+    def __init__(self, message, statusCode=None):
+        super().__init__(message)
+        self.statusCode = statusCode
 
 
 class TodoistClient(object):
@@ -80,7 +84,10 @@ class TodoistClient(object):
             budget=self._budget, announce=self._announce, **kwargs
         )
         if not response.ok:
-            raise TodoistApiError(f"todoist API {method} {path} failed ({response.status_code}): {response.text}")
+            raise TodoistApiError(
+                f"todoist API {method} {path} failed ({response.status_code}): {response.text}",
+                statusCode=response.status_code,
+            )
         if not response.content:
             return {}
         return response.json()

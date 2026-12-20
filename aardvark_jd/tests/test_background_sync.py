@@ -297,7 +297,7 @@ def test_a_mirror_that_finishes_with_warnings_is_recorded_as_drifted(indexDb, mo
 
     failures, abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
 
-    assert failures == [("gdrive", "first was not renamed; second was not renamed", "not-renamed")]
+    assert failures == [("gdrive", "2 items were not fully renamed; first: first was not renamed", "not-renamed")]
     assert abandoned is False
     assert engines["craft"].runs == 1
     drifted = db.drifted_mirrors(indexDb)
@@ -564,3 +564,27 @@ def test_set_pending_refuses_to_follow_a_symlink(systemRoot, tmp_path):
     background_sync.set_pending(systemRoot)  # MUST NOT RAISE
 
     assert target.read_text() == "do not clobber me"
+
+
+def test_the_recorded_reason_stays_short_however_many_items_are_not_renamed(indexDb, monkeypatch, caplog):
+    warnings = [f"'item {n}' was not renamed - run `aardvark craft_sync` to try again" for n in range(500)]
+    _patch_engines(monkeypatch, gdrive=_FakeEngine([{"warnings": warnings}]))
+
+    with caplog.at_level(logging.WARNING):
+        background_sync.run_mirrors(log, indexDb, {"gdrive": {"enabled": True}})
+
+    reason = db.drifted_mirrors(indexDb)[0]["last_failure_reason"]
+    assert reason == f"500 items were not fully renamed; first: {warnings[0]}"
+    # THE LOG STILL NAMES EVERY ITEM
+    assert "'item 499'" in caplog.text
+
+
+def test_the_recorded_reason_of_a_failed_mirror_does_not_hold_a_whole_response_body(indexDb, monkeypatch):
+    error = RuntimeError("todoist API POST /projects/1 failed (502): " + "<html>" * 2000)
+    _patch_engines(monkeypatch, todoist=_FakeEngine([error]))
+
+    background_sync.run_mirrors(log, indexDb, {"todoist": {"enabled": True}})
+
+    reason = db.drifted_mirrors(indexDb)[0]["last_failure_reason"]
+    assert reason.startswith("todoist API POST /projects/1 failed (502)")
+    assert len(reason) < 500
