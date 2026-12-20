@@ -439,7 +439,12 @@ def test_a_read_only_todoist_project_does_not_stop_the_projects_after_it(
     summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
 
     assert len(summary["warnings"]) == 1
-    assert "P11.10 relaunch" in summary["warnings"][0]
+    warning = summary["warnings"][0]
+    assert "P11.10 relaunch" in warning
+    assert "its description was not updated" in warning
+    assert "you cannot edit this project" in warning
+    assert "aardvark connect_todoist" in warning
+    assert "try again" not in warning
     assert _linked_project(dbConn) == syncedProject
     secondKey = str(db.get_id(dbConn, "projects", 11, 11)["id_id"])
     secondId = db.get_todoist_link(dbConn, "id", secondKey)["todoist_project_id"]

@@ -398,10 +398,7 @@ class gdrive_sync(object):
         try:
             self.client.rename_folder(folderId, name)
         except GDriveApiError as error:
-            # DRIVE ANSWERS 403 FOR A FOLDER YOU MAY NOT EDIT, BUT ALSO FOR A RATE
-            # LIMIT AND FOR A CONNECTION WITH TOO FEW PERMISSIONS
-            isRefused = error.statusCode == 403 and not error.isAccountWide
-            if not (isRefused or http_retry.is_item_error(error)):
+            if not (error.isItemRefusal or http_retry.is_item_error(error)):
                 raise
             self.warnings.append(
                 f"{notRenamed} - run `aardvark craft_sync` to try again: {http_retry.shorten(error)}"

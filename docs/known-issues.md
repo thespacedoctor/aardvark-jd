@@ -42,8 +42,8 @@ within one manual sync. The junk documents are empty and reversible.
 **Status:** open. Pre-existing; noted during the same review.
 
 **What is wrong.** `CraftClient` builds its `CraftApiError` message from
-`response.text` verbatim. `background_sync` logs that message and persists it whole
-into `sync_drift.last_failure_reason` with no length cap and no control-character
+`response.text` verbatim. `background_sync` logs that message and persists its
+first 300 characters into `sync_drift.last_failure_reason` with no control-character
 stripping. A gateway that echoes the request could persist a `Bearer` token to
 disk. `cl_utils` prints some sync failures to stderr without the `_printable`
 sanitiser that `_report_sync_outcome` uses, so control characters in a remote body
@@ -142,3 +142,11 @@ by hand and run `aardvark craft_sync`.
 
 **What a fix needs.** A record of the intended rename, written before the folder is
 created, so that the next sync can recognize the folder as its own.
+
+## A refused Todoist description update ends the whole Todoist sync
+
+**Status:** open. Raised during the review of `aardvark rename` (DY-2804). If Todoist answers `403` to a description update that does not follow a refused rename, the sync stops there and the projects after it are not synced.
+
+## Drive quota and disabled-API errors are labeled `auth`
+
+**Status:** open. Raised during the review of `aardvark rename` (DY-2804). `background_sync.classify_failure` reads a `403` in a message as `auth`, so a used-up daily quota or a Drive API that is turned off is also recorded as `auth`, although connecting again does not help.

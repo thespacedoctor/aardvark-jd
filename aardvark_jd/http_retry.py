@@ -76,9 +76,13 @@ RUN_BACKOFF_BUDGET_SECONDS = 300
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _RATE_LIMIT_403_REASONS = frozenset({"userratelimitexceeded", "ratelimitexceeded"})
 
-# GOOGLE'S 403 REASONS FOR A CONNECTION THAT LACKS A PERMISSION ALTOGETHER.
-# `insufficientFilePermissions` IS NOT ONE OF THEM: IT IS ABOUT ONE FILE.
-_AUTH_403_REASONS = frozenset({"insufficientpermissions", "autherror", "accessnotconfigured"})
+# GOOGLE'S 403 REASONS FOR A REFUSAL THAT IS ABOUT ONE FILE. DO NOT CONFUSE
+# `insufficientFilePermissions` WITH `insufficientPermissions`, WHICH MEANS THE
+# WHOLE CONNECTION LACKS A PERMISSION.
+_ITEM_403_REASONS = frozenset({"insufficientfilepermissions", "forbidden", "appnotauthorizedtofile"})
+
+# THE `status` GOOGLE GIVES EVERY KIND OF 403, SO IT SAYS NOTHING ABOUT WHICH.
+_UNINFORMATIVE_REASONS = frozenset({"", "permission_denied"})
 
 # STATUSES THAT SAY "THIS ITEM", NOT "THIS ACCOUNT" OR "THIS SERVICE".
 _ITEM_ERROR_STATUS = frozenset({400, 404})
@@ -174,18 +178,16 @@ def _is_rate_limited(response):
     )
 
 
-def is_account_wide_403(response):
+def is_item_403(response):
     """
-    *is this a `403` about the whole account, rather than a refusal for one item?*
+    *is this a `403` that Google says is about one file?*
 
-    True for a limit, and for a connection that lacks a permission.
-
-    Wider than the reasons that are retried: `dailyLimitExceeded` is not
-    worth a retry, but it is not about one item either.
+    Every reason given has to be a known one. A limit, a missing
+    permission, an unknown reason and no readable reason at all each count
+    as a problem with the whole account.
     """
-    return response.status_code == 403 and any(
-        reason.endswith("limitexceeded") or reason in _AUTH_403_REASONS for reason in _reason_strings(response)
-    )
+    reasons = _reason_strings(response) - _UNINFORMATIVE_REASONS
+    return response.status_code == 403 and bool(reasons) and reasons <= _ITEM_403_REASONS
 
 
 def is_item_error(error):

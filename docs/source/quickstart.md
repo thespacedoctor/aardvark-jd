@@ -287,6 +287,11 @@ Rename or move the other item in that service, then run `aardvark craft_sync`. I
 
 You get a different warning if an old Craft folder could not be emptied, or if Google Drive or Todoist refused the new name. In that case, run `aardvark craft_sync` to try again. The next background sync also tries again.
 
+Two warnings need a different action from you:
+
+- **Todoist refused the change:** either you cannot edit that project, or the Todoist login that aardvark uses has no edit rights. Ask the owner of the project for edit access, or run `aardvark connect_todoist <apiToken>` with a token that can edit.
+- **Craft refused the title of the index document:** the contents still move to the new folder. Change the title of the document by hand in Craft, or give the ID another title with `aardvark rename`.
+
 If more than one item has a problem, the warning gives the number of items and the message for the first one. An expired token, a rate limit, or a service that is down is not a problem with one item. It ends the sync for that service, and the warning says that the last sync failed.
 
 ## Archiving an area, category or project

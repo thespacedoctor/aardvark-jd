@@ -1446,21 +1446,75 @@ def test_a_craft_folder_linked_to_another_id_is_not_taken_by_name(
     assert _folders(fakeClient) == settled
 
 
-def test_a_refused_retitle_is_reported_as_the_index_document(
+def _refuse_title(monkeypatch, client, refusedTitle):
+    """*make Craft reject one document title for good, and count how often it is asked for*"""
+    realRetitle, refusals = client.retitle_document, []
+
+    def retitle(documentId, title):
+        if title == refusedTitle:
+            refusals.append(documentId)
+            raise CraftApiError("craft API PUT /blocks failed (400): bad title", statusCode=400)
+        realRetitle(documentId, title)
+
+    monkeypatch.setattr(client, "retitle_document", retitle)
+    return refusals
+
+
+def test_a_refused_retitle_warns_but_does_not_block_the_move(
     dbConn, craftSettings, fakeClient, syncedId, monkeypatch,
 ):
-    def refuse(_documentId, _title):
-        raise CraftApiError("craft API PUT /blocks failed (400): bad title", statusCode=400)
-
-    monkeypatch.setattr(fakeClient, "retitle_document", refuse)
+    refusals = _refuse_title(monkeypatch, fakeClient, "A11.10 heart clinic")
+    indexDocumentId = _id_link(dbConn, "id:index")["craft_document_id"]
     _retitle(dbConn)
     summary = _craft(dbConn, craftSettings)
 
-    assert fakeClient.foldersDeleted == []
+    newFolderId = _id_link(dbConn)["craft_folder_id"]
+    assert fakeClient.foldersDeleted == [syncedId["folder"]]
+    assert _folders(fakeClient)[newFolderId][0] == "A11.10 heart clinic"
+    assert _documents(fakeClient)[syncedId["note"]] == ("my note", newFolderId)
+    assert _documents(fakeClient)[indexDocumentId] == ("A11.10 cardiologist", newFolderId)
     assert len(summary["warnings"]) == 1
     assert "the index document of 'A11.10 heart clinic' did not get its new title" in summary["warnings"][0]
-    assert "contents could not" not in summary["warnings"][0]
-    assert "run `aardvark craft_sync` to try again" in summary["warnings"][0]
+    assert "by hand in Craft" in summary["warnings"][0]
+    assert "aardvark rename" in summary["warnings"][0]
+
+    # THE MOVE IS FINISHED, SO THE REFUSED TITLE IS NOT ASKED FOR AGAIN
+    assert _craft(dbConn, craftSettings)["warnings"] == []
+    assert len(refusals) == 1
+
+
+def test_an_id_can_be_renamed_again_after_craft_refuses_a_title(
+    dbConn, craftSettings, fakeClient, syncedId, monkeypatch,
+):
+    """*the way out of a title that Craft rejects is another title*"""
+    _refuse_title(monkeypatch, fakeClient, "A11.10 heart clinic")
+    _retitle(dbConn)
+    _craft(dbConn, craftSettings)
+    _retitle(dbConn, "Heart unit")
+
+    summary = _craft(dbConn, craftSettings)
+
+    assert summary["warnings"] == []
+    _assert_everything_moved(dbConn, fakeClient, syncedId, name="A11.10 heart unit")
+
+
+def test_a_refused_retitle_does_not_weaken_the_emptiness_check(
+    dbConn, craftSettings, fakeClient, syncedId, monkeypatch,
+):
+    refusals = _refuse_title(monkeypatch, fakeClient, "A11.10 heart clinic")
+    monkeypatch.setattr(fakeClient, "move_documents", lambda _documentIds, _folderId: None)
+    _retitle(dbConn)
+
+    summary = _craft(dbConn, craftSettings)
+
+    assert fakeClient.foldersDeleted == []
+    assert _id_link(dbConn, "id:previous")["craft_folder_id"] == syncedId["folder"]
+    assert len(summary["warnings"]) == 2
+    assert "could not be confirmed empty" in summary["warnings"][1]
+
+    # WHILE THE MOVE IS UNFINISHED, EACH SYNC ASKS FOR THE TITLE AGAIN
+    _craft(dbConn, craftSettings)
+    assert len(refusals) == 2
 
 
 def test_a_craft_warning_stays_short_when_the_name_is_very_long(dbConn, craftSettings, fakeClient, syncedId):

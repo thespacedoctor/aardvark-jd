@@ -9,11 +9,20 @@ Author
 
 import os
 import re
+import unicodedata
 
 from aardvark_jd import codes, db
 
 # THE MOST CHARACTERS OF AN ITEM'S NAME THAT A WARNING SHOWS.
 _SHORT_NAME_LENGTH = 100
+
+# CONTROL CHARACTERS, INVISIBLE FORMATTING (E.G. TEXT-DIRECTION OVERRIDES),
+# LONE SURROGATES, AND LINE AND PARAGRAPH SEPARATORS.
+_UNPRINTABLE_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")
+
+# THE ZERO-WIDTH NON-JOINER AND JOINER ARE `Cf`, BUT SOME SCRIPTS AND MANY
+# EMOJI (👩‍⚕️) ARE SPELLED WITH THEM.
+_ALLOWED_JOINERS = ("\u200c", "\u200d")
 
 MAX_DECADE_START = 90
 MAX_ITEM_NUMBER = 99
@@ -41,13 +50,24 @@ def slugify(title):
     return _WHITESPACE_RE.sub("_", title.strip().lower())
 
 
+def is_unprintable(character):
+    """*is this a control, text-direction or other invisible character, apart from the joiners emoji need?*"""
+    return unicodedata.category(character) in _UNPRINTABLE_CATEGORIES and character not in _ALLOWED_JOINERS
+
+
 def short_name(name):
     """
-    *an item's name cut to a length that is fit for a warning*
+    *an item's name on one line, made safe to print and cut to a length that is fit for a warning*
 
-    A name read back from a mirror has no useful limit of its own. The
-    start is kept, because that is where the Johnny Decimal code is.
+    For messages only: the result may no longer match the item. A name read
+    back from a mirror has no useful limit of its own, and can hold any
+    character. The start is kept, because that is where the Johnny Decimal
+    code is.
     """
+    printable = "".join(
+        character for character in name if character.isspace() or not is_unprintable(character)
+    )
+    name = " ".join(printable.split())
     return name if len(name) <= _SHORT_NAME_LENGTH else name[:_SHORT_NAME_LENGTH] + "..."
 
 

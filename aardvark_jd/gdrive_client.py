@@ -43,12 +43,14 @@ class GDriveApiError(Exception):
 
     `statusCode` is `None` for a failed token refresh. Google answers `400`
     for a revoked token, and that must not read as a problem with one folder.
+    `isItemRefusal` is `True` only for a `403` that Google says is about one
+    file.
     """
 
-    def __init__(self, message, statusCode=None, isAccountWide=False):
+    def __init__(self, message, statusCode=None, isItemRefusal=False):
         super().__init__(message)
         self.statusCode = statusCode
-        self.isAccountWide = isAccountWide
+        self.isItemRefusal = isItemRefusal
 
 
 class GDriveClient(object):
@@ -139,7 +141,7 @@ class GDriveClient(object):
         if not response.ok:
             raise GDriveApiError(
                 f"google drive {method} {path} failed ({response.status_code}): {response.text}",
-                statusCode=response.status_code, isAccountWide=http_retry.is_account_wide_403(response),
+                statusCode=response.status_code, isItemRefusal=http_retry.is_item_403(response),
             )
         if not response.content:
             return {}

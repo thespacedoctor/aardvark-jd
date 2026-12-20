@@ -169,6 +169,10 @@ class craft_rename(object):
         rate limit or an outage ends the sync instead. Either way the
         `id:previous` row stays, so the next sync carries on from there.
 
+        A refused title for the index document is only a warning: the move
+        goes on. The title is asked for again by each sync until the move is
+        finished, and after that only by another rename.
+
         **Key Arguments:**
 
         - ``idKey`` -- the ID's `id_id`, cast to text
@@ -191,15 +195,17 @@ class craft_rename(object):
             )
             return False
 
+        # ONLY A TITLE IS AT STAKE HERE, SO A REFUSAL MUST NOT HOLD UP THE MOVE. A
+        # LATER RENAME WAITS FOR THE MOVE, AND IS THE WAY OUT OF A REFUSED TITLE.
         try:
             self._retitle_index_document(idKey, self.folderPlaces[newFolderId][1])
         except CraftApiError as error:
             self._raise_unless_refused(error)
             self.warnings.append(
-                f"the index document of '{self._name_of(newFolderId)}' did not get its new title, so the move "
-                f"to that folder is not finished - {_TRY_AGAIN}: {http_retry.shorten(error)}"
+                f"the index document of '{self._name_of(newFolderId)}' did not get its new title, because Craft "
+                "refused it - change the document's title by hand in Craft, or run `aardvark rename` to give "
+                f"the ID another title: {http_retry.shorten(error)}"
             )
-            return False
 
         try:
             if oldFolderId is not None and oldFolderId != newFolderId:

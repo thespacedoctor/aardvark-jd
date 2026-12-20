@@ -14,21 +14,12 @@ Author
 
 import collections
 import os
-import unicodedata
 
 from aardvark_jd import codes, db, folders, spell_check
 
 
 # THE LONGEST SINGLE FOLDER NAME macOS AND LINUX FILESYSTEMS STORE, IN BYTES.
 _MAX_FOLDER_NAME_BYTES = 255
-
-# CONTROL CHARACTERS, INVISIBLE FORMATTING (E.G. TEXT-DIRECTION OVERRIDES),
-# LONE SURROGATES, AND LINE AND PARAGRAPH SEPARATORS.
-_UNPRINTABLE_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")
-
-# THE ZERO-WIDTH NON-JOINER AND JOINER ARE `Cf`, BUT SOME SCRIPTS AND MANY
-# EMOJI (👩‍⚕️) ARE SPELLED WITH THEM.
-_ALLOWED_JOINERS = ("\u200c", "\u200d")
 
 # EVERYTHING ABOUT AN ID THAT A RENAME CHANGES IN ITS INDEX ROW.
 _RowState = collections.namedtuple("_RowState", ["title", "folderName", "folderPath"])
@@ -134,10 +125,7 @@ class rename(object):
             raise ValueError("the new title is empty")
         if "/" in title:
             raise ValueError(f"the new title {title!r} contains '/', which a folder name cannot hold")
-        if any(
-            unicodedata.category(character) in _UNPRINTABLE_CATEGORIES and character not in _ALLOWED_JOINERS
-            for character in title
-        ):
+        if any(folders.is_unprintable(character) for character in title):
             # `ascii` SO THE MESSAGE SHOWS THE CHARACTER INSTEAD OF EMITTING IT.
             raise ValueError(f"the new title {ascii(title)} contains a control or other non-printable character")
         nameBytes = len(self._folder_name(domain, idRow, title).encode("utf-8"))

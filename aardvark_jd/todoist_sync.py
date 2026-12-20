@@ -301,10 +301,18 @@ class todoist_sync(object):
         try:
             self.client.rename_project(projectId, name)
         except TodoistApiError as error:
-            # A DEAD TOKEN ANSWERS 401. A 403 IS A SHARED PROJECT THAT IS READ-ONLY HERE.
             if error.statusCode == 403:
+                # A DEAD TOKEN ANSWERS 401. A 403 IS A PROJECT THAT IS READ-ONLY HERE,
+                # OR A LOGIN THAT MAY NOT EDIT ANYTHING. THE ANSWER DOES NOT SAY WHICH.
                 self.readOnlyIds.add(projectId)
-            elif not http_retry.is_item_error(error):
+                self.warnings.append(
+                    f"{notRenamed}, and its description was not updated, because Todoist refused the change. "
+                    "Either you cannot edit this project, or aardvark's Todoist login has no edit rights - "
+                    "ask the project's owner for edit access, or run `aardvark connect_todoist <apiToken>` "
+                    f"with a token that can edit: {http_retry.shorten(error)}"
+                )
+                return
+            if not http_retry.is_item_error(error):
                 raise
             self.warnings.append(
                 f"{notRenamed} - run `aardvark craft_sync` to try again: {http_retry.shorten(error)}"

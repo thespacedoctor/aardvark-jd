@@ -277,25 +277,43 @@ def test_folder_url_is_built_from_the_id():
     assert GDriveClient.folder_url("abc") == "https://drive.google.com/drive/folders/abc"
 
 
-@pytest.mark.parametrize("reason,isAccountWide", [
-    ("userRateLimitExceeded", True), ("dailyLimitExceeded", True),
-    ("insufficientPermissions", True), ("authError", True), ("accessNotConfigured", True),
-    ("insufficientFilePermissions", False), ("forbidden", False), ("appNotAuthorizedToFile", False),
+def _forbidden(*reasons, status="PERMISSION_DENIED"):
+    return {"error": {"status": status, "errors": [{"reason": reason} for reason in reasons]}}
+
+
+@pytest.mark.parametrize("body,isItemRefusal", [
+    (_forbidden("insufficientFilePermissions"), True),
+    (_forbidden("forbidden"), True),
+    (_forbidden("appNotAuthorizedToFile"), True),
+    (_forbidden("userRateLimitExceeded"), False),
+    (_forbidden("dailyLimitExceeded"), False),
+    (_forbidden("insufficientPermissions"), False),
+    (_forbidden("accessNotConfigured"), False),
+    (_forbidden("domainPolicy"), False),
+    (_forbidden("aReasonGoogleAddsLater"), False),
+    (_forbidden("forbidden", "insufficientPermissions"), False),
+    (_forbidden("forbidden", status="RESOURCE_EXHAUSTED"), False),
+    (_forbidden(), False),
+    ({}, False),
+    (["not a dict"], False),
 ])
-def test_an_api_error_says_whether_a_403_is_account_wide(client, monkeypatch, reason, isAccountWide):
+def test_a_403_is_about_one_folder_only_when_google_says_so(client, monkeypatch, body, isItemRefusal):
     _mock_token(monkeypatch)
     monkeypatch.setattr(
         requests.Session, "request",
         lambda self, method, url, **kwargs: FakeResponse(
-            status_code=403, json_body={"error": {"errors": [{"reason": reason}]}}, text=reason,
+            status_code=403, json_body=body, text="denied",
         ),
     )
     with pytest.raises(GDriveApiError) as raised:
         client.rename_folder("folder-1", "new")
     assert raised.value.statusCode == 403
-    assert raised.value.isAccountWide is isAccountWide
-    if not reason.endswith("LimitExceeded"):
-        assert background_sync.classify_failure(raised.value) == "auth"
+    assert raised.value.isItemRefusal is isItemRefusal
+
+
+def test_a_missing_drive_permission_is_classified_auth():
+    error = GDriveApiError("google drive PATCH /files/1 failed (403): insufficientPermissions", statusCode=403)
+    assert background_sync.classify_failure(error) == "auth"
 
 
 def test_a_failed_token_refresh_carries_no_status_code(client, monkeypatch):

@@ -353,7 +353,7 @@ def test_a_refused_drive_rename_keeps_the_link_and_warns(seeded):
     conn, client, settings = seeded
     _sync(conn, settings)
     folderId, before = _linked_id(conn), dict(client.folders)
-    client.renameError = GDriveApiError("google drive PATCH failed (403): " + "x" * 5000, statusCode=403)
+    client.renameError = GDriveApiError("google drive PATCH failed (403): " + "x" * 5000, statusCode=403, isItemRefusal=True)
 
     _rename_cardiologist(conn)
     summary = _sync(conn, settings)
@@ -381,8 +381,8 @@ def test_a_changed_system_name_renames_the_root_drive_folder(seeded):
     GDriveApiError("failed (401)", statusCode=401),
     GDriveApiError("failed (429)", statusCode=429),
     GDriveApiError("failed (503)", statusCode=503),
-    GDriveApiError("failed (403): rateLimitExceeded", statusCode=403, isAccountWide=True),
-    GDriveApiError("failed (403): insufficientPermissions", statusCode=403, isAccountWide=True),
+    GDriveApiError("failed (403): rateLimitExceeded", statusCode=403),
+    GDriveApiError("failed (403): insufficientPermissions", statusCode=403),
     GDriveApiError("google drive token refresh failed (400): invalid_grant"),
 ])
 def test_an_account_wide_drive_error_during_a_rename_ends_the_sync(seeded, error):
