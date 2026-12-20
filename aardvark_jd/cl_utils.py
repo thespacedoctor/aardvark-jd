@@ -358,10 +358,12 @@ def main(arguments=None):
                             f"descriptions updated: {summary['descriptions_updated']}"
                         )
                         _maybe_sync_craft(log, indexDbConn, settings)
-                    elif _dispatch(a, log, indexDbConn, settings):
-                        # A WAITED SYNC LEFT A MIRROR FAILED. THE COMMAND'S RESULT,
-                        # JSON INCLUDED, IS ALREADY PRINTED, SO ONLY THE EXIT CODE IS LEFT.
-                        sys.exit(1)
+                    else:
+                        syncFailed = _dispatch(a, log, indexDbConn, settings)
+                        if syncFailed:
+                            # A WAITED SYNC LEFT A MIRROR FAILED. THE COMMAND'S RESULT,
+                            # JSON INCLUDED, IS ALREADY PRINTED, SO ONLY THE EXIT CODE IS LEFT.
+                            sys.exit(1)
             finally:
                 indexDbConn.close()
 
@@ -432,16 +434,17 @@ def _printable(text):
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", str(text))
 
 
-def _report_sync_outcome(failures):
+def _report_sync_outcome(failures, jsonRequested=False):
     """
     *print what a foreground sync did, one line per drifted mirror*
 
     **Key Arguments:**
 
     - ``failures`` -- `(mirror, reason, failureClass)` triples from `background_sync.run_sync`
+    - ``jsonRequested`` -- `True` under `--json`, where stdout must hold only the JSON object, so the success line goes to stderr
     """
     if not failures:
-        print("mirrors synced")
+        print("mirrors synced", file=sys.stderr if jsonRequested else sys.stdout)
         return
     for mirror, reason, failureClass in failures:
         if failureClass == background_sync.NOT_RENAMED:
@@ -551,7 +554,7 @@ def _hand_off_sync(a, log, indexDbConn, settings):
         failures = background_sync.run_sync(
             log, indexDbConn, settings, rootPath, announce=_foreground_announcer(),
         )
-        _report_sync_outcome(failures)
+        _report_sync_outcome(failures, jsonRequested=bool(a.get("jsonFlag")))
         return SyncOutcome("waited", bool(failures))
 
     background_sync.spawn_detached(
