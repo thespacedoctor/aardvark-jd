@@ -1444,3 +1444,73 @@ def test_a_craft_folder_linked_to_another_id_is_not_taken_by_name(
     settled = _folders(fakeClient)
     _craft(dbConn, craftSettings)
     assert _folders(fakeClient) == settled
+
+
+def test_a_refused_retitle_is_reported_as_the_index_document(
+    dbConn, craftSettings, fakeClient, syncedId, monkeypatch,
+):
+    def refuse(_documentId, _title):
+        raise CraftApiError("craft API PUT /blocks failed (400): bad title", statusCode=400)
+
+    monkeypatch.setattr(fakeClient, "retitle_document", refuse)
+    _retitle(dbConn)
+    summary = _craft(dbConn, craftSettings)
+
+    assert fakeClient.foldersDeleted == []
+    assert len(summary["warnings"]) == 1
+    assert "the index document of 'A11.10 heart clinic' did not get its new title" in summary["warnings"][0]
+    assert "contents could not" not in summary["warnings"][0]
+    assert "run `aardvark craft_sync` to try again" in summary["warnings"][0]
+
+
+def test_a_craft_warning_stays_short_when_the_name_is_very_long(dbConn, craftSettings, fakeClient, syncedId):
+    fakeClient.folders = [
+        (fid, "A11.10 " + "x" * 5000 if fid == syncedId["folder"] else name, parent)
+        for fid, name, parent in fakeClient.folders
+    ]
+    categoryFolderId = _folders(fakeClient)[syncedId["folder"]][1]
+    fakeClient.create_folder("A11.10 cardiologist", parentFolderId=categoryFolderId)
+
+    warning = _craft(dbConn, craftSettings)["warnings"][0]
+
+    assert len(warning) < 700
+    assert "run `aardvark craft_sync`" in warning
+    assert warning.endswith("you can delete it by hand")
+
+
+@pytest.mark.parametrize("claimantItem,renamedItem", [(11, 12), (12, 11)])
+def test_a_name_released_by_one_id_is_not_shared_with_another_renamed_to_it(
+    dbConn, craftSettings, fakeClient, syncedId, claimantItem, renamedItem,
+):
+    """*the name index is shared with `craft_rename`, so releasing a name there must not let a second ID use it*"""
+    for title in ("Dentist", "Physio"):
+        add_id(log=log, dbConn=dbConn, domain="areas", categoryRef="A11", title=title, description="d").get()
+    _craft(dbConn, craftSettings)
+    rows = {item: db.get_id(dbConn, "areas", 11, item) for item in (10, claimantItem, renamedItem)}
+    folderIds, noteIds = {}, {}
+    for item in (claimantItem, renamedItem):
+        folderIds[item] = db.get_craft_link(dbConn, "id", str(rows[item]["id_id"]))["craft_folder_id"]
+        noteIds[item], _url = fakeClient.create_document(f"note {item}", folderId=folderIds[item])
+    # BY HAND: THE FIRST FOLDER IS DELETED, AND THE CLAIMANT'S IS GIVEN ITS NAME
+    fakeClient.folders = [
+        (fid, "A11.10 cardiologist" if fid == folderIds[claimantItem] else name, parent)
+        for fid, name, parent in fakeClient.folders if fid != syncedId["folder"]
+    ]
+    # THE CODE IN A NAME KEEPS TWO IDS APART, SO ONLY A DIRECT EDIT CAN MAKE THEM COLLIDE
+    dbConn.execute(
+        "UPDATE ids SET folder_name = ? WHERE id_id = ?", (rows[10]["folder_name"], rows[renamedItem]["id_id"]),
+    )
+    dbConn.commit()
+
+    summary = _craft(dbConn, craftSettings)
+
+    links = {item: db.get_craft_link(dbConn, "id", str(row["id_id"]))["craft_folder_id"] for item, row in rows.items()}
+    assert len(set(links.values())) == 3
+    assert links[renamedItem] == folderIds[renamedItem]
+    assert _folders(fakeClient)[links[10]][0] == "A11.10 cardiologist"
+    for item in (claimantItem, renamedItem):
+        assert _documents(fakeClient)[noteIds[item]] == (f"note {item}", links[item])
+    # ONLY THE CLAIMANT'S EMPTIED OLD FOLDER GOES
+    assert fakeClient.foldersDeleted == [folderIds[claimantItem]]
+    assert len(summary["warnings"]) == 1
+    assert "another folder there has that name" in summary["warnings"][0]

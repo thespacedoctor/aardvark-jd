@@ -381,7 +381,8 @@ def test_a_changed_system_name_renames_the_root_drive_folder(seeded):
     GDriveApiError("failed (401)", statusCode=401),
     GDriveApiError("failed (429)", statusCode=429),
     GDriveApiError("failed (503)", statusCode=503),
-    GDriveApiError("failed (403): rateLimitExceeded", statusCode=403, isLimitExceeded=True),
+    GDriveApiError("failed (403): rateLimitExceeded", statusCode=403, isAccountWide=True),
+    GDriveApiError("failed (403): insufficientPermissions", statusCode=403, isAccountWide=True),
     GDriveApiError("google drive token refresh failed (400): invalid_grant"),
 ])
 def test_an_account_wide_drive_error_during_a_rename_ends_the_sync(seeded, error):
@@ -484,3 +485,19 @@ def test_a_namesake_is_still_found_after_the_linked_folder_is_renamed_away(seede
 
     assert client.folders[cardiologistId][0] == "A11.10 cardiologist"
     assert db.get_gdrive_link(conn, "id", dentistKey)["gdrive_folder_id"] == handMadeId
+
+
+def test_a_drive_warning_stays_short_when_the_names_are_very_long(seeded):
+    """*Drive puts no useful limit on a name, and the warning is stored and printed by every command*"""
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    folderId = _linked_id(conn)
+    client.folders[folderId] = ("A11.10 " + "x" * 5000, client.folders[folderId][1])
+    client.seed("A11.10 cardiologist", client.folders[folderId][1])
+
+    warning = _sync(conn, settings)["warnings"][0]
+
+    assert len(warning) < 600
+    assert warning.startswith("'A11.10 xxx")
+    assert "'A11.10 cardiologist'" in warning
+    assert warning.endswith("run `aardvark craft_sync`")

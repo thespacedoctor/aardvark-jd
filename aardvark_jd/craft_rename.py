@@ -25,7 +25,7 @@ Author
 
 from urllib.parse import parse_qs, urlsplit
 
-from aardvark_jd import db, http_retry, link_claims
+from aardvark_jd import db, folders, http_retry, link_claims
 from aardvark_jd.craft_client import CraftApiError
 
 
@@ -94,7 +94,8 @@ class craft_rename(object):
             # THIS CAN BE OUR OWN FOLDER, IF A SYNC WAS KILLED BETWEEN CREATING
             # IT AND RECORDING IT. NOTHING PROVES THAT, SO IT IS NEVER ADOPTED.
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}', because another folder there has that name - "
+                f"'{folders.short_name(currentName)}' was not renamed to '{folders.short_name(name)}', "
+                "because another folder there has that name - "
                 "rename or move one of them, then run `aardvark craft_sync`. If the other folder is empty, "
                 "it may have been left by an interrupted sync, and you can delete it by hand"
             )
@@ -192,6 +193,15 @@ class craft_rename(object):
 
         try:
             self._retitle_index_document(idKey, self.folderPlaces[newFolderId][1])
+        except CraftApiError as error:
+            self._raise_unless_refused(error)
+            self.warnings.append(
+                f"the index document of '{self._name_of(newFolderId)}' did not get its new title, so the move "
+                f"to that folder is not finished - {_TRY_AGAIN}: {http_retry.shorten(error)}"
+            )
+            return False
+
+        try:
             if oldFolderId is not None and oldFolderId != newFolderId:
                 self._move_contents(oldFolderId, newFolderId)
                 if not self._is_empty(oldFolderId):
@@ -203,9 +213,7 @@ class craft_rename(object):
                 self.client.delete_folder(oldFolderId)
                 self._forget_folder(oldFolderId)
         except CraftApiError as error:
-            # NO STATUS CODE MEANS AN ANSWER THAT COULD NOT BE READ, NOT A FAILED REQUEST
-            if error.statusCode is not None and not http_retry.is_item_error(error):
-                raise
+            self._raise_unless_refused(error)
             self.warnings.append(
                 f"the old folder '{self._name_of(oldFolderId)}' was kept, because its contents "
                 f"could not all be moved - {_TRY_AGAIN}: {http_retry.shorten(error)}"
@@ -214,6 +222,13 @@ class craft_rename(object):
 
         db.finish_craft_folder_move(self.dbConn, idKey)
         return True
+
+    @staticmethod
+    def _raise_unless_refused(error):
+        """*re-raise an API error, unless it is about this one move only*"""
+        # NO STATUS CODE MEANS AN ANSWER THAT COULD NOT BE READ, NOT A FAILED REQUEST
+        if error.statusCode is not None and not http_retry.is_item_error(error):
+            raise error
 
     def _retitle_index_document(self, idKey, title):
         """
@@ -292,7 +307,7 @@ class craft_rename(object):
 
     def _name_of(self, folderId):
         """*a folder's current name, for a message*"""
-        return self.folderPlaces[folderId][1] if folderId in self.folderPlaces else "(deleted)"
+        return folders.short_name(self.folderPlaces[folderId][1]) if folderId in self.folderPlaces else "(deleted)"
 
     def _forget_folder(self, folderId):
         """*drop a deleted folder from the live-space indexes*"""

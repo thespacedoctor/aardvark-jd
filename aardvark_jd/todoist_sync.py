@@ -95,6 +95,8 @@ class todoist_sync(object):
         self.projectPlaces = {}
         # ONE MESSAGE PER PROJECT THAT COULD NOT BE GIVEN ITS NEW NAME.
         self.warnings = []
+        # PROJECTS THAT TODOIST SAID THIS ACCOUNT MAY NOT EDIT.
+        self.readOnlyIds = set()
 
         self.rootPath = (settings.get("system") or {}).get("root_path")
         self.dropboxClient = None
@@ -289,20 +291,23 @@ class todoist_sync(object):
         - ``name`` -- the name it should have
         """
         parentId, currentName = self.projectPlaces[projectId]
+        notRenamed = f"'{folders.short_name(currentName)}' was not renamed to '{folders.short_name(name)}'"
         if (parentId, name) in self.projectIndex:
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}', because another project there has that name - "
+                f"{notRenamed}, because another project there has that name - "
                 "rename or move one of them, then run `aardvark craft_sync`"
             )
             return
         try:
             self.client.rename_project(projectId, name)
         except TodoistApiError as error:
-            if not http_retry.is_item_error(error):
+            # A DEAD TOKEN ANSWERS 401. A 403 IS A SHARED PROJECT THAT IS READ-ONLY HERE.
+            if error.statusCode == 403:
+                self.readOnlyIds.add(projectId)
+            elif not http_retry.is_item_error(error):
                 raise
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}' - run `aardvark craft_sync` to try again: "
-                f"{http_retry.shorten(error)}"
+                f"{notRenamed} - run `aardvark craft_sync` to try again: {http_retry.shorten(error)}"
             )
             return
         if self.projectIndex.get((parentId, currentName)) == projectId:
@@ -320,6 +325,10 @@ class todoist_sync(object):
         - ``projectId`` -- the entity's Todoist project id
         - ``folderPath`` -- the entity's own absolute folder path
         """
+        if projectId in self.readOnlyIds:
+            # THE RENAME WAS JUST REFUSED, AND THIS WOULD BE TOO, ENDING THE SYNC.
+            # THE STORED DESCRIPTION IS UNCHANGED, SO THE NEXT SYNC TRIES AGAIN.
+            return
         hookmarkUrl = doc_links.hookmark_url(folderPath)
         dropboxUrl = dropbox_client.url_for_path(
             self.dbConn, self.dropboxClient, self.dropboxRoot, folderPath, self.log,

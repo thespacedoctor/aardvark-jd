@@ -319,7 +319,9 @@ class craft_sync(object):
         folderId = self.renamer.linked_folder(idKey, name, categoryFolderId)
         if folderId is None:
             if self.renamer.find_by_name(idKey, categoryFolderId, name) is None:
-                # ANY FOLDER WITH THIS NAME IS ANOTHER ID'S, SO IT MUST NOT BE ADOPTED
+                # ANY FOLDER WITH THIS NAME IS ANOTHER ID'S, SO IT MUST NOT BE ADOPTED.
+                # `renamer` SHARES THIS DICT, SO THE NAME READS AS FREE THERE TOO, BUT
+                # ONLY UNTIL `_ensure_folder` BELOW RECORDS THE NEW FOLDER UNDER IT.
                 self.folderIndex.pop((categoryFolderId, name), None)
             return self._ensure_folder("id", idKey, name, parentFolderId=categoryFolderId)
         # THE FOLDER'S OWN NAME, NOT `name`: A FOLDER THAT COULD NOT BE RENAMED

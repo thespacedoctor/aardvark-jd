@@ -321,7 +321,7 @@ def test_a_changed_system_name_renames_the_root_todoist_project(
     assert [(before[pid][0], after[pid][0]) for pid in before if after[pid] != before[pid]] == [("Test", "Renamed")]
 
 
-@pytest.mark.parametrize("statusCode", [401, 403, 429, 500, 503])
+@pytest.mark.parametrize("statusCode", [401, 429, 500, 503])
 def test_an_account_wide_todoist_error_during_a_rename_ends_the_sync(
     dbConn, todoistSettings, fakeClient, syncedProject, statusCode,
 ):
@@ -419,3 +419,51 @@ def test_an_archived_or_deleted_todoist_project_is_not_reused(
     todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
 
     assert _linked_project(dbConn) != syncedProject
+
+
+def test_a_read_only_todoist_project_does_not_stop_the_projects_after_it(
+    dbConn, todoistSettings, fakeClient, syncedProject, monkeypatch,
+):
+    add_project(log=log, dbConn=dbConn, categoryRef="P11", projectTitle="Second", templateName="blank").get()
+    realDescribe = fakeClient.update_project_description
+
+    def read_only(projectId, description):
+        if projectId == syncedProject:
+            raise TodoistApiError("todoist API POST failed (403): forbidden", statusCode=403)
+        realDescribe(projectId, description)
+
+    monkeypatch.setattr(fakeClient, "update_project_description", read_only)
+    fakeClient.renameError = TodoistApiError("todoist API POST failed (403): forbidden", statusCode=403)
+    _rename_relaunch(dbConn)
+
+    summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert len(summary["warnings"]) == 1
+    assert "P11.10 relaunch" in summary["warnings"][0]
+    assert _linked_project(dbConn) == syncedProject
+    secondKey = str(db.get_id(dbConn, "projects", 11, 11)["id_id"])
+    secondId = db.get_todoist_link(dbConn, "id", secondKey)["todoist_project_id"]
+    assert secondId in [pid for pid, _description in fakeClient.descriptionsSet]
+
+    # ONCE THE PROJECT CAN BE EDITED AGAIN, ITS NAME AND DESCRIPTION BOTH CATCH UP
+    fakeClient.renameError = None
+    monkeypatch.setattr(fakeClient, "update_project_description", realDescribe)
+    fakeClient.descriptionsSet.clear()
+    assert todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()["warnings"] == []
+    assert _by_id(fakeClient)[syncedProject][0] == "P11.10 second launch"
+    assert [pid for pid, _description in fakeClient.descriptionsSet] == [syncedProject]
+
+
+def test_a_todoist_warning_stays_short_when_the_name_is_very_long(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    fakeClient.renameError = TodoistApiError("failed (400): " + "y" * 5000, statusCode=400)
+    fakeClient.projects = [
+        (pid, "P11.10 " + "x" * 5000 if pid == syncedProject else name, parent)
+        for pid, name, parent in fakeClient.projects
+    ]
+
+    warning = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()["warnings"][0]
+
+    assert len(warning) < 800
+    assert "run `aardvark craft_sync` to try again" in warning

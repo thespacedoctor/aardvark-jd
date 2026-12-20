@@ -388,22 +388,23 @@ class gdrive_sync(object):
         - ``name`` -- the name it should have
         """
         currentName, url = self.childNames[parentId][folderId]
+        notRenamed = f"'{folders.short_name(currentName)}' was not renamed to '{folders.short_name(name)}'"
         if name in self.childIndex[parentId]:
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}', because another folder there has that name - "
+                f"{notRenamed}, because another folder there has that name - "
                 "rename or move one of them, then run `aardvark craft_sync`"
             )
             return
         try:
             self.client.rename_folder(folderId, name)
         except GDriveApiError as error:
-            # DRIVE ANSWERS 403 BOTH FOR A FOLDER YOU MAY NOT EDIT AND FOR A RATE LIMIT
-            isRefused = error.statusCode == 403 and not error.isLimitExceeded
+            # DRIVE ANSWERS 403 FOR A FOLDER YOU MAY NOT EDIT, BUT ALSO FOR A RATE
+            # LIMIT AND FOR A CONNECTION WITH TOO FEW PERMISSIONS
+            isRefused = error.statusCode == 403 and not error.isAccountWide
             if not (isRefused or http_retry.is_item_error(error)):
                 raise
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}' - run `aardvark craft_sync` to try again: "
-                f"{http_retry.shorten(error)}"
+                f"{notRenamed} - run `aardvark craft_sync` to try again: {http_retry.shorten(error)}"
             )
             return
         if self.childIndex[parentId].get(currentName) == (folderId, url):

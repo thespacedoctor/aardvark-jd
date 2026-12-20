@@ -45,10 +45,10 @@ class GDriveApiError(Exception):
     for a revoked token, and that must not read as a problem with one folder.
     """
 
-    def __init__(self, message, statusCode=None, isLimitExceeded=False):
+    def __init__(self, message, statusCode=None, isAccountWide=False):
         super().__init__(message)
         self.statusCode = statusCode
-        self.isLimitExceeded = isLimitExceeded
+        self.isAccountWide = isAccountWide
 
 
 class GDriveClient(object):
@@ -139,7 +139,7 @@ class GDriveClient(object):
         if not response.ok:
             raise GDriveApiError(
                 f"google drive {method} {path} failed ({response.status_code}): {response.text}",
-                statusCode=response.status_code, isLimitExceeded=http_retry.is_limit_exceeded(response),
+                statusCode=response.status_code, isAccountWide=http_retry.is_account_wide_403(response),
             )
         if not response.content:
             return {}

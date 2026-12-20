@@ -12,6 +12,9 @@ import re
 
 from aardvark_jd import codes, db
 
+# THE MOST CHARACTERS OF AN ITEM'S NAME THAT A WARNING SHOWS.
+_SHORT_NAME_LENGTH = 100
+
 MAX_DECADE_START = 90
 MAX_ITEM_NUMBER = 99
 MIN_ITEM_NUMBER = 10
@@ -36,6 +39,16 @@ def slugify(title):
     - ``slug`` -- the lowercased, underscore-joined title
     """
     return _WHITESPACE_RE.sub("_", title.strip().lower())
+
+
+def short_name(name):
+    """
+    *an item's name cut to a length that is fit for a warning*
+
+    A name read back from a mirror has no useful limit of its own. The
+    start is kept, because that is where the Johnny Decimal code is.
+    """
+    return name if len(name) <= _SHORT_NAME_LENGTH else name[:_SHORT_NAME_LENGTH] + "..."
 
 
 def display_name(folderName):

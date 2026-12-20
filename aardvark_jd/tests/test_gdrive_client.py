@@ -3,7 +3,7 @@ import logging
 import pytest
 import requests
 
-from aardvark_jd import http_retry
+from aardvark_jd import background_sync, http_retry
 from aardvark_jd.gdrive_client import GDriveApiError, GDriveClient
 
 log = logging.getLogger("test_gdrive_client")
@@ -277,10 +277,12 @@ def test_folder_url_is_built_from_the_id():
     assert GDriveClient.folder_url("abc") == "https://drive.google.com/drive/folders/abc"
 
 
-@pytest.mark.parametrize("reason,isLimitExceeded", [
-    ("userRateLimitExceeded", True), ("dailyLimitExceeded", True), ("insufficientFilePermissions", False),
+@pytest.mark.parametrize("reason,isAccountWide", [
+    ("userRateLimitExceeded", True), ("dailyLimitExceeded", True),
+    ("insufficientPermissions", True), ("authError", True), ("accessNotConfigured", True),
+    ("insufficientFilePermissions", False), ("forbidden", False), ("appNotAuthorizedToFile", False),
 ])
-def test_an_api_error_says_whether_a_403_is_a_limit(client, monkeypatch, reason, isLimitExceeded):
+def test_an_api_error_says_whether_a_403_is_account_wide(client, monkeypatch, reason, isAccountWide):
     _mock_token(monkeypatch)
     monkeypatch.setattr(
         requests.Session, "request",
@@ -291,7 +293,9 @@ def test_an_api_error_says_whether_a_403_is_a_limit(client, monkeypatch, reason,
     with pytest.raises(GDriveApiError) as raised:
         client.rename_folder("folder-1", "new")
     assert raised.value.statusCode == 403
-    assert raised.value.isLimitExceeded is isLimitExceeded
+    assert raised.value.isAccountWide is isAccountWide
+    if not reason.endswith("LimitExceeded"):
+        assert background_sync.classify_failure(raised.value) == "auth"
 
 
 def test_a_failed_token_refresh_carries_no_status_code(client, monkeypatch):

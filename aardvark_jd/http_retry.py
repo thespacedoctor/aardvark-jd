@@ -76,6 +76,10 @@ RUN_BACKOFF_BUDGET_SECONDS = 300
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _RATE_LIMIT_403_REASONS = frozenset({"userratelimitexceeded", "ratelimitexceeded"})
 
+# GOOGLE'S 403 REASONS FOR A CONNECTION THAT LACKS A PERMISSION ALTOGETHER.
+# `insufficientFilePermissions` IS NOT ONE OF THEM: IT IS ABOUT ONE FILE.
+_AUTH_403_REASONS = frozenset({"insufficientpermissions", "autherror", "accessnotconfigured"})
+
 # STATUSES THAT SAY "THIS ITEM", NOT "THIS ACCOUNT" OR "THIS SERVICE".
 _ITEM_ERROR_STATUS = frozenset({400, 404})
 
@@ -170,15 +174,17 @@ def _is_rate_limited(response):
     )
 
 
-def is_limit_exceeded(response):
+def is_account_wide_403(response):
     """
-    *is this a `403` that reports a limit on the account, rather than a refusal for one item?*
+    *is this a `403` about the whole account, rather than a refusal for one item?*
+
+    True for a limit, and for a connection that lacks a permission.
 
     Wider than the reasons that are retried: `dailyLimitExceeded` is not
     worth a retry, but it is not about one item either.
     """
     return response.status_code == 403 and any(
-        reason.endswith("limitexceeded") for reason in _reason_strings(response)
+        reason.endswith("limitexceeded") or reason in _AUTH_403_REASONS for reason in _reason_strings(response)
     )
 
 
