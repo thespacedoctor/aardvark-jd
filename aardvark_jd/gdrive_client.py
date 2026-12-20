@@ -1,11 +1,11 @@
 #!/usr/bin/env python
 # encoding: utf-8
 """
-*Thin HTTP client for the Google Drive v3 API - folder listing, creation and moves*
+*Thin HTTP client for the Google Drive v3 API - folder listing, creation, renames and moves*
 
 Hand-rolled on `requests` rather than built on `google-api-python-client`,
 for the same reason `craft_client`, `todoist_client` and `dropbox_client`
-are: aardvark needs four endpoints, and the whole test suite mocks the
+are: aardvark needs a handful of endpoints, and the whole test suite mocks the
 network by monkeypatching `requests.Session.request`. Pulling in the
 official SDK would add a large transitive dependency tree and would not fit
 that pattern.
@@ -249,8 +249,7 @@ class GDriveClient(object):
         *move a folder to a different parent*
 
         Drive models parentage as a list, so a move is "add the new parent,
-        remove the old one" in a single `PATCH` - unlike Craft, whose API
-        offers no move at all.
+        remove the old one" in a single `PATCH`.
 
         **Key Arguments:**
 
@@ -272,6 +271,21 @@ class GDriveClient(object):
             },
         )
         return payload.get("id", folderId)
+
+    def rename_folder(self, folderId, name):
+        """
+        *rename a folder in place, keeping its id, parent and contents*
+
+        **Key Arguments:**
+
+        - ``folderId`` -- the folder to rename
+        - ``name`` -- the folder's new name
+        """
+        self._request(
+            "PATCH", f"/files/{folderId}",
+            params={"fields": "id,name", "supportsAllDrives": "true"},
+            json={"name": name},
+        )
 
     @staticmethod
     def folder_url(folderId):

@@ -7,8 +7,11 @@ from aardvark_jd import db, gdrive_sync as gdrive_sync_module, paths
 from aardvark_jd.add_area import add_area
 from aardvark_jd.add_category import add_category
 from aardvark_jd.add_id import add_id
+from aardvark_jd.gdrive_client import GDriveApiError
 from aardvark_jd.gdrive_sync import gdrive_sync
 from aardvark_jd.initialiser import initialiser
+from aardvark_jd.rename import rename
+from aardvark_jd.set_emoji import set_emoji
 
 log = logging.getLogger("test_gdrive_sync")
 log.addHandler(logging.NullHandler())
@@ -24,6 +27,8 @@ class FakeGDriveClient(object):
         self.listCalls = 0
         self.multiListCalls = 0
         self.moves = []
+        self.renames = []
+        self.renameError = None
 
     def seed(self, name, parentId):
         """*pretend a folder already exists in Drive, for adoption tests*"""
@@ -59,6 +64,13 @@ class FakeGDriveClient(object):
         self.folders[folderId] = (name, newParentId)
         self.moves.append((folderId, newParentId))
         return folderId
+
+    def rename_folder(self, folderId, name):
+        if self.renameError:
+            raise self.renameError
+        _oldName, parentId = self.folders[folderId]
+        self.folders[folderId] = (name, parentId)
+        self.renames.append((folderId, name))
 
     @staticmethod
     def folder_url(folderId):
@@ -234,3 +246,118 @@ def test_a_second_run_lists_the_populated_tree_by_depth_not_by_folder(seeded):
     assert client.listCalls == 2
     # THE POPULATED-TREE PREFETCH COSTS ONE LISTING PER DEPTH, NOT PER FOLDER.
     assert client.multiListCalls - firstRunMultiCalls <= 7
+
+
+# ---------------------------------------------------------------------- #
+# renaming in place
+# ---------------------------------------------------------------------- #
+
+def _sync(conn, settings):
+    return gdrive_sync(log=log, dbConn=conn, settings=settings).get()
+
+
+def _rename_cardiologist(conn, title="Heart clinic"):
+    rename(log=log, dbConn=conn, ref="A11.10", title=title, interactive=False).get()
+
+
+def _linked_id(conn, entityType="id"):
+    key = {
+        "id": lambda: db.get_id(conn, "areas", 11, 10)["id_id"],
+        "category": lambda: db.get_category(conn, "areas", 11)["category_id"],
+        "area": lambda: db.get_area(conn, "areas", 10)["area_id"],
+    }[entityType]()
+    return db.get_gdrive_link(conn, entityType, str(key))["gdrive_folder_id"]
+
+
+def test_a_renamed_id_keeps_its_drive_folder(seeded):
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    folderId, before = _linked_id(conn), dict(client.folders)
+
+    _rename_cardiologist(conn)
+    summary = _sync(conn, settings)
+
+    assert client.folders[folderId] == ("A11.10 heart clinic", before[folderId][1])
+    assert set(client.folders) == set(before)
+    assert _linked_id(conn) == folderId
+    assert summary["folders_created"] == 0
+    assert summary["warnings"] == []
+
+    _sync(conn, settings)
+    assert len(client.renames) == 1
+
+
+@pytest.mark.parametrize("ref,newName", [
+    ("A10", "A10-19 health🎯"), ("A11", "A11 doctors🎯"), ("root.areas", "03 AREAS🎯"),
+])
+def test_set_emoji_then_sync_does_not_duplicate_drive_folders(seeded, ref, newName):
+    """*regression: matching by name alone made a second folder and stranded the first one's contents*"""
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    before = dict(client.folders)
+
+    set_emoji(log=log, dbConn=conn, ref=ref, newEmoji="🎯").get()
+    _sync(conn, settings)
+
+    assert set(client.folders) == set(before)
+    changed = {folderId for folderId in before if client.folders[folderId] != before[folderId]}
+    assert [client.folders[folderId][0] for folderId in changed] == [newName]
+
+
+def test_a_deleted_drive_folder_is_recreated_under_the_new_name(seeded):
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    oldFolderId = _linked_id(conn)
+    del client.folders[oldFolderId]
+
+    _rename_cardiologist(conn)
+    summary = _sync(conn, settings)
+
+    assert _linked_id(conn) != oldFolderId
+    assert client.folders[_linked_id(conn)][0] == "A11.10 heart clinic"
+    assert summary["folders_created"] == 1
+
+
+def test_a_drive_folder_moved_elsewhere_is_left_alone(seeded):
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    movedId = _linked_id(conn)
+    elsewhereId = client.seed("Elsewhere", "root")
+    client.move_folder(movedId, elsewhereId, None)
+
+    _rename_cardiologist(conn)
+    _sync(conn, settings)
+
+    assert client.folders[movedId] == ("A11.10 cardiologist", elsewhereId)
+    assert client.folders[_linked_id(conn)][0] == "A11.10 heart clinic"
+
+
+def test_a_name_already_taken_in_drive_leaves_both_folders_and_warns(seeded):
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    folderId = _linked_id(conn)
+    takenId = client.seed("A11.10 heart clinic", _linked_id(conn, "category"))
+    _rename_cardiologist(conn)
+    before = dict(client.folders)
+
+    summary = _sync(conn, settings)
+
+    assert client.folders == before
+    assert _linked_id(conn) == folderId != takenId
+    assert len(summary["warnings"]) == 1
+    assert "A11.10 cardiologist" in summary["warnings"][0]
+    assert "A11.10 heart clinic" in summary["warnings"][0]
+
+
+def test_a_refused_drive_rename_keeps_the_link_and_warns(seeded):
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    folderId, before = _linked_id(conn), dict(client.folders)
+    client.renameError = GDriveApiError("google drive PATCH failed (403): denied")
+
+    _rename_cardiologist(conn)
+    summary = _sync(conn, settings)
+
+    assert client.folders == before
+    assert _linked_id(conn) == folderId
+    assert "403" in summary["warnings"][0]

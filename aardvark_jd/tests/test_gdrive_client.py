@@ -219,6 +219,24 @@ def test_move_folder_adds_and_removes_parents(client, monkeypatch):
     assert captured["params"]["removeParents"] == "old-1"
 
 
+def test_rename_folder_patches_only_the_name(client, monkeypatch):
+    _mock_token(monkeypatch)
+    captured = {}
+
+    def fakeRequest(self, method, url, **kwargs):
+        captured.update(method=method, url=url, json=kwargs.get("json"), params=kwargs.get("params"))
+        return FakeResponse(json_body={"id": "f1", "name": "new"})
+
+    monkeypatch.setattr(requests.Session, "request", fakeRequest)
+    client.rename_folder("f1", "new")
+
+    assert captured["method"] == "PATCH"
+    assert captured["url"].endswith("/files/f1")
+    assert captured["json"] == {"name": "new"}
+    assert "addParents" not in captured["params"]
+    assert "removeParents" not in captured["params"]
+
+
 def test_a_failed_request_raises(client, monkeypatch):
     _mock_token(monkeypatch)
     monkeypatch.setattr(

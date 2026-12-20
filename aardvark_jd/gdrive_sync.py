@@ -19,8 +19,13 @@ Three deliberate narrowings versus the Craft mirror:
   `01_inbox`, `04_templates` and `09_archive` are created. The other seven
   are documents or scratch space that only make sense in Craft or on disk.
 
-Adoption is the whole point of `_children`: every folder is matched against
-what is already in Drive by `(parent, name)` before anything is created, so
+A folder already linked to an entity is found by its stored id and renamed in
+place when the entity's name has changed, so it keeps its contents, its
+sharing and its URL. Only when that folder is gone, or has been moved out of
+its parent, does matching by name apply.
+
+Adoption is the whole point of `_children`: every unlinked folder is matched
+against what is already in Drive by `(parent, name)` before anything is created, so
 a re-run repairs and re-keys rather than duplicating, and a folder the user
 made by hand is taken over rather than shadowed. That is also why the full
 `drive` scope is the default - see `connect_gdrive`.
@@ -30,7 +35,7 @@ Author
 """
 
 from aardvark_jd import codes, db, folders, http_retry
-from aardvark_jd.gdrive_client import GDriveClient
+from aardvark_jd.gdrive_client import GDriveApiError, GDriveClient
 
 # `root.index` IS DELIBERATELY ABSENT - IT HOLDS `aardvark.db`.
 _GDRIVE_ROOT_FOLDER_KEYS = (
@@ -77,6 +82,11 @@ class gdrive_sync(object):
         # `_children`; any parent the prefetch missed falls back to a
         # single-parent listing on demand.
         self.childIndex = {}
+        # THE SAME LISTINGS KEYED THE OTHER WAY, `{parentId: {folderId: (name,
+        # url)}}`, SO A LINKED FOLDER CAN BE FOUND UNDER WHATEVER NAME IT HAS.
+        self.childNames = {}
+        # ONE MESSAGE PER FOLDER THAT COULD NOT BE GIVEN ITS NEW NAME.
+        self.warnings = []
 
         gdriveSettings = self.settings.get("gdrive") or {}
         if not gdriveSettings.get("enabled"):
@@ -106,7 +116,7 @@ class gdrive_sync(object):
 
         **Return:**
 
-        - ``summary`` -- a dict with keys `folders_created` and `link_rows_written`
+        - ``summary`` -- a dict with keys `folders_created`, `link_rows_written` and `warnings`
         """
         self.log.debug("starting the ``get`` method")
 
@@ -122,6 +132,7 @@ class gdrive_sync(object):
         summary = {
             "folders_created": self.foldersCreated,
             "link_rows_written": self.linkRowsWritten,
+            "warnings": list(self.warnings),
         }
 
         self.log.debug("completed the ``get`` method")
@@ -258,10 +269,8 @@ class gdrive_sync(object):
                 children = childrenByParent.get(parentId, [])
                 # AN EMPTY DICT STILL COUNTS AS "PREFETCHED" - `_children` MUST
                 # NOT FALL BACK TO A PER-PARENT CALL FOR A CHILDLESS FOLDER.
-                self.childIndex.setdefault(parentId, {})
+                self._index_children(parentId, children)
                 for child in children:
-                    url = child.get("webViewLink") or GDriveClient.folder_url(child["id"])
-                    self.childIndex[parentId][child["name"]] = (child["id"], url)
                     # A HAND-MESSED TREE CAN FILE ONE FOLDER UNDER TWO PARENTS;
                     # WALK ITS SUBTREE ONCE, NOT ONCE PER PARENT.
                     if child["id"] not in seen:
@@ -285,20 +294,38 @@ class gdrive_sync(object):
         - ``children`` -- a dict mapping child folder name -> `(id, url)`
         """
         if parentId not in self.childIndex:
-            self.childIndex[parentId] = {
-                child["name"]: (child["id"], child.get("webViewLink") or GDriveClient.folder_url(child["id"]))
-                for child in self.client.list_child_folders(parentId)
-            }
+            self._index_children(parentId, self.client.list_child_folders(parentId))
         return self.childIndex[parentId]
+
+    def _index_children(self, parentId, children):
+        """
+        *record a Drive folder's children, by name and by id*
+
+        **Key Arguments:**
+
+        - ``parentId`` -- the parent folder's Drive id
+        - ``children`` -- the child folder dicts, carrying `id`, `name` and `webViewLink`
+        """
+        self.childIndex.setdefault(parentId, {})
+        self.childNames.setdefault(parentId, {})
+        for child in children:
+            url = child.get("webViewLink") or GDriveClient.folder_url(child["id"])
+            self._index_child(parentId, child["id"], child["name"], url)
+
+    def _index_child(self, parentId, folderId, name, url):
+        """*record one child folder, by name and by id*"""
+        self.childIndex[parentId][name] = (folderId, url)
+        self.childNames[parentId][folderId] = (name, url)
 
     def _ensure_folder(self, entityType, entityKey, name, parentId):
         """
-        *adopt the Drive folder already at `(parentId, name)`, or create it, and record the link*
+        *find the entity's Drive folder and give it this name, or create it, and record the link*
 
-        Matching on the live listing rather than trusting `gdrive_links`
-        makes each sync self-healing: a folder moved or recreated in Drive
-        is picked up again, and one the user made by hand is adopted rather
-        than shadowed by a duplicate.
+        The folder recorded in `gdrive_links` is used while it is still
+        inside `parentId`, and renamed in place if its name differs. A
+        folder deleted or moved in Drive falls back to matching on the live
+        listing, which keeps each sync self-healing: one the user made by
+        hand is adopted rather than shadowed by a duplicate.
 
         **Key Arguments:**
 
@@ -312,15 +339,22 @@ class gdrive_sync(object):
         - ``folderId``, ``url`` -- the folder's Drive id and web URL
         """
         children = self._children(parentId)
-        if name in children:
+        link = db.get_gdrive_link(self.dbConn, entityType, entityKey)
+        linkedId = link["gdrive_folder_id"] if link else None
+        if linkedId in self.childNames[parentId]:
+            folderId = linkedId
+            currentName, url = self.childNames[parentId][folderId]
+            if currentName != name:
+                self._rename_folder(parentId, folderId, name)
+        elif name in children:
             folderId, url = children[name]
         else:
             folderId, url = self.client.create_folder(name, parentId=parentId)
-            children[name] = (folderId, url)
+            self._index_child(parentId, folderId, name, url)
             # A FOLDER WE JUST CREATED HAS NO CHILDREN - RECORD THAT, SO
             # `_children` SERVES IT FROM THE INDEX RATHER THAN FALLING BACK
             # TO A PER-PARENT LISTING THE PREFETCH COULD NOT HAVE COVERED.
-            self.childIndex.setdefault(folderId, {})
+            self._index_children(folderId, [])
             self.foldersCreated += 1
 
         db.upsert_gdrive_link(
@@ -328,3 +362,31 @@ class gdrive_sync(object):
         )
         self.linkRowsWritten += 1
         return folderId, url
+
+    def _rename_folder(self, parentId, folderId, name):
+        """
+        *rename a linked folder in place, or leave it alone and record a warning*
+
+        Two folders are never merged: if another folder already has the new
+        name, neither is touched and the link stays on the original.
+
+        **Key Arguments:**
+
+        - ``parentId`` -- the containing Drive folder's id
+        - ``folderId`` -- the linked folder's Drive id
+        - ``name`` -- the name it should have
+        """
+        currentName, url = self.childNames[parentId][folderId]
+        if name in self.childIndex[parentId]:
+            self.warnings.append(
+                f"'{currentName}' was not renamed to '{name}', because another folder there has that name"
+            )
+            return
+        try:
+            self.client.rename_folder(folderId, name)
+        except GDriveApiError as error:
+            self.warnings.append(f"'{currentName}' was not renamed to '{name}': {error}")
+            return
+        if self.childIndex[parentId].get(currentName) == (folderId, url):
+            del self.childIndex[parentId][currentName]
+        self._index_child(parentId, folderId, name, url)
