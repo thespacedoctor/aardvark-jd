@@ -29,6 +29,7 @@ import collections
 
 from aardvark_jd import db, doc_links, dropbox_client, folders, http_retry, paths
 from aardvark_jd.craft_client import CraftApiError, CraftClient
+from aardvark_jd.craft_rename import craft_rename
 from aardvark_jd.dropbox_client import DropboxClient
 
 _ROOT_FOLDER_KEYS = ("root.inbox", "root.projects", "root.areas", "root.resources", "root.archive")
@@ -106,6 +107,8 @@ class craft_sync(object):
         self.indexesRefreshed = 0
         self.linkRowsWritten = 0
         self.folderIndex = {}
+        # FINDS AN ID'S FOLDER BY ITS LINK. BUILT BY `_load_folder_index`.
+        self.renamer = None
         # LAZY PER-FOLDER INDEX OF EXISTING DOCUMENT TITLES, FOR ADOPTION.
         self.documentIndex = {}
 
@@ -129,7 +132,7 @@ class craft_sync(object):
 
         **Return:**
 
-        - ``summary`` -- a dict of counts: `folders_created`, `documents_created`, `documents_repaired`, `indexes_refreshed`, `link_rows_written`
+        - ``summary`` -- a dict of counts: `folders_created`, `documents_created`, `documents_repaired`, `indexes_refreshed`, `link_rows_written` - and a list of `warnings`
         """
         self.log.debug("starting the ``get`` method")
 
@@ -143,11 +146,12 @@ class craft_sync(object):
 
         self.log.debug("completed the ``get`` method")
         return {
-            "folders_created": self.foldersCreated,
+            "folders_created": self.foldersCreated + self.renamer.foldersCreated,
             "documents_created": self.documentsCreated,
             "documents_repaired": self.documentsRepaired,
             "indexes_refreshed": self.indexesRefreshed,
             "link_rows_written": self.linkRowsWritten,
+            "warnings": list(self.renamer.warnings),
         }
 
     def _load_folder_index(self):
@@ -162,13 +166,19 @@ class craft_sync(object):
         than duplicated.
         """
         self.folderIndex = {}
+        folderPlaces = {}
 
         def index_level(items, parentFolderId):
             for item in items:
                 self.folderIndex[(parentFolderId, item["name"])] = item["id"]
+                folderPlaces[item["id"]] = (parentFolderId, item["name"])
                 index_level(item.get("folders") or [], item["id"])
 
         index_level(self.client.list_folders(), None)
+        self.renamer = craft_rename(
+            log=self.log, dbConn=self.dbConn, client=self.client,
+            folderIndex=self.folderIndex, folderPlaces=folderPlaces,
+        )
 
     def _ensure_root_folders(self):
         """
@@ -215,9 +225,7 @@ class craft_sync(object):
                 for idRow in db.list_ids(self.dbConn, domain, category["category_id"]):
                     idName = folders.display_name(idRow["folder_name"])
                     idKey = str(idRow["id_id"])
-                    idFolderId, idUrl = self._ensure_folder(
-                        "id", idKey, idName, parentFolderId=categoryFolderId,
-                    )
+                    idFolderId, idUrl = self._ensure_id_folder(idKey, idName, categoryFolderId)
                     documentId, _docUrl = self._ensure_document("id:index", idKey, idName, idFolderId)
                     self._write_link_row(
                         "id:index", idKey, _DocumentRef(documentId, idName, idFolderId),
@@ -289,6 +297,32 @@ class craft_sync(object):
 
         url = self.client.folder_deep_link(folderId, name)
         db.upsert_craft_link(self.dbConn, entityType, entityKey, craftFolderId=folderId, craftUrl=url)
+        return folderId, url
+
+    def _ensure_id_folder(self, idKey, name, categoryFolderId):
+        """
+        *find the ID's linked Craft folder and carry it over to this name, or adopt or create one*
+
+        Only IDs are followed through a rename. An area or category whose
+        name changes still gets a new folder from `_ensure_folder`.
+
+        **Key Arguments:**
+
+        - ``idKey`` -- the ID's `id_id`, cast to text
+        - ``name`` -- the folder's name, mirroring its on-disk folder name
+        - ``categoryFolderId`` -- the category's Craft folder id
+
+        **Return:**
+
+        - ``folderId``, ``url`` -- the linked Craft folder's id and deep link
+        """
+        folderId = self.renamer.linked_folder(idKey, name, categoryFolderId)
+        if folderId is None:
+            return self._ensure_folder("id", idKey, name, parentFolderId=categoryFolderId)
+        # THE FOLDER'S OWN NAME, NOT `name`: A FOLDER THAT COULD NOT BE RENAMED
+        # IS STILL FOUND BY THE NAME RECORDED IN ITS LINK.
+        url = self.client.folder_deep_link(folderId, self.renamer.folderPlaces[folderId][1])
+        db.upsert_craft_link(self.dbConn, "id", idKey, craftFolderId=folderId, craftUrl=url)
         return folderId, url
 
     def _ensure_document(self, entityType, entityKey, title, folderId=None):

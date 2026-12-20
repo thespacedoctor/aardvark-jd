@@ -982,6 +982,50 @@ def get_craft_link(dbConn, entityType, entityKey):
     ).fetchone()
 
 
+def start_craft_folder_move(dbConn, idKey, oldFolderId, oldUrl, newFolderId, newUrl):
+    """
+    *point an ID at its new Craft folder, and remember the old one until it has been emptied*
+
+    Both rows land in one commit, so an interrupted sync can always tell
+    which folder is being emptied into which - see `craft_rename`.
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    - ``idKey`` -- the ID's `id_id`, cast to text
+    - ``oldFolderId`` -- the Craft folder being replaced
+    - ``oldUrl`` -- the old folder's deep link, or `None`
+    - ``newFolderId`` -- the Craft folder replacing it
+    - ``newUrl`` -- the new folder's deep link, or `None`
+    """
+    for entityType, folderId, url in (
+        ("id:previous", oldFolderId, oldUrl), ("id", newFolderId, newUrl),
+    ):
+        dbConn.execute(
+            "INSERT INTO craft_links(entity_type, entity_key, craft_folder_id, craft_url) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(entity_type, entity_key) DO UPDATE SET "
+            "craft_folder_id = excluded.craft_folder_id, craft_url = excluded.craft_url, "
+            "synced_at = strftime('%Y-%m-%d %H:%M:%S','now')",
+            (entityType, idKey, folderId, url),
+        )
+    dbConn.commit()
+
+
+def finish_craft_folder_move(dbConn, idKey):
+    """
+    *forget an ID's old Craft folder, now that nothing is left in it*
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    - ``idKey`` -- the ID's `id_id`, cast to text
+    """
+    dbConn.execute(
+        "DELETE FROM craft_links WHERE entity_type = 'id:previous' AND entity_key = ?", (idKey,),
+    )
+    dbConn.commit()
+
+
 def upsert_todoist_link(dbConn, entityType, entityKey, todoistProjectId=None, todoistUrl=None, description=None):
     """
     *record or refresh an entity's linked Todoist project*
@@ -1446,8 +1490,9 @@ def delete_entity_links(dbConn, entityType, entityKey):
 
     Called on archive so the next sync neither refreshes nor re-links the
     entity. Craft link rows are keyed by several entity types for the one
-    entity (`id` for its folder, `id:index` for its index document), so the
-    `:index` variant is cleared alongside.
+    entity (`id` for its folder, `id:index` for its index document,
+    `id:previous` for a folder a rename is still emptying), so those
+    variants are cleared alongside.
 
     Does not commit - see `delete_area`.
 
@@ -1459,8 +1504,8 @@ def delete_entity_links(dbConn, entityType, entityKey):
     """
     for table in ("craft_links", "todoist_links", "gdrive_links"):
         dbConn.execute(
-            f"DELETE FROM {table} WHERE entity_type IN (?, ?) AND entity_key = ?",
-            (entityType, f"{entityType}:index", str(entityKey)),
+            f"DELETE FROM {table} WHERE entity_type IN (?, ?, ?) AND entity_key = ?",
+            (entityType, f"{entityType}:index", f"{entityType}:previous", str(entityKey)),
         )
 
 

@@ -25,9 +25,9 @@ whole `content` array and replaces it wholesale; `GET /blocks?id=<id>`
 works against a document id too (a document's id doubles as its
 top-level "page" block id) and returns that block with its children in
 `content`; `DELETE /blocks` takes `{"blockIds": [...]}` and returns
-`{"items": [{"id": ...}, ...]}`. `PUT /blocks` (`update_block`) is no
-longer used or exposed here, since replacing a document's content
-wholesale on every refresh makes editing a single block moot.
+`{"items": [{"id": ...}, ...]}`. `PUT /blocks` is used only to retitle a
+document, since replacing a document's content wholesale on every refresh
+makes editing a single block moot.
 
 Author
 : David Young
@@ -313,14 +313,11 @@ class CraftClient(object):
         """
         *list the documents directly inside a Craft folder*
 
-        **Unverified against a live space.** Every other endpoint in this
-        module was confirmed against Craft's published Space-API reference
-        or probed empirically; `GET /documents` is neither, and may simply
-        not exist. It is used only to *adopt* a document that already
-        carries the right title in the right folder, so a failure is not
-        fatal - the caller falls back to creating one, which is exactly
-        what happened before adoption existed. That is why this returns an
-        empty list on `CraftApiError` rather than propagating it.
+        Used only to *adopt* a document that already carries the right
+        title in the right folder, so a failure is not fatal - the caller
+        falls back to creating one. That is why this returns an empty list
+        on `CraftApiError` rather than propagating it. Anything that must
+        tell "empty" from "unknown" uses `folder_documents`.
 
         **Key Arguments:**
 
@@ -337,9 +334,87 @@ class CraftClient(object):
         ```
         """
         try:
-            payload = self._request("GET", "/documents", params={"folderId": folderId})
+            return self.folder_documents(folderId)
         except CraftApiError:
             return []
+
+    def folder_documents(self, folderId):
+        """
+        *list the documents directly inside a Craft folder, raising if that cannot be established*
+
+        The strict form of `list_documents`. Use it wherever "no documents"
+        leads to something being deleted.
+
+        **Key Arguments:**
+
+        - ``folderId`` -- the folder's id
+
+        **Return:**
+
+        - ``documents`` -- a list of dicts carrying at least `id` and `title`
+        """
+        payload = self._request("GET", "/documents", params={"folderId": folderId})
         if isinstance(payload, list):
             return payload
-        return payload.get("items") or payload.get("documents") or []
+        for key in ("items", "documents"):
+            if isinstance(payload.get(key), list):
+                return payload[key]
+        raise CraftApiError(
+            "craft API GET /documents returned no document list", method="GET", path="/documents",
+        )
+
+    def move_documents(self, documentIds, folderId):
+        """
+        *move documents into a folder, keeping their ids and content*
+
+        **Key Arguments:**
+
+        - ``documentIds`` -- the ids of the documents to move
+        - ``folderId`` -- the destination folder's id
+        """
+        self._request(
+            "PUT", "/documents/move",
+            json={"documentIds": documentIds, "destination": {"folderId": folderId}},
+        )
+
+    def move_folders(self, folderIds, parentFolderId):
+        """
+        *move folders into another folder, keeping their ids and everything nested in them*
+
+        **Key Arguments:**
+
+        - ``folderIds`` -- the ids of the folders to move
+        - ``parentFolderId`` -- the destination folder's id
+        """
+        self._request(
+            "PUT", "/folders/move",
+            json={"folderIds": folderIds, "destination": {"parentFolderId": parentFolderId}},
+        )
+
+    def delete_folder(self, folderId):
+        """
+        *delete a folder the caller has just confirmed is empty*
+
+        **Craft does not check.** Deleting a folder that still holds
+        something succeeds, and moves its contents to the parent folder
+        (confirmed against a live space on 2026-12-20).
+
+        **Key Arguments:**
+
+        - ``folderId`` -- the empty folder's id
+        """
+        self._request("DELETE", "/folders", json={"folderIds": [folderId]})
+
+    def retitle_document(self, documentId, title):
+        """
+        *change a document's title, leaving its content alone*
+
+        A document's id doubles as its top-level "page" block's id, and
+        that block's markdown is the title.
+
+        **Key Arguments:**
+
+        - ``documentId`` -- the document's id
+        - ``title`` -- the new title
+        """
+        self._request("PUT", "/blocks", json={"blocks": [{"id": documentId, "markdown": title}]})

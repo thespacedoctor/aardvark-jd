@@ -304,3 +304,44 @@ def test_a_persistent_429_is_retried_then_raises(monkeypatch):
 def test_authorization_header_carries_the_api_token():
     client = CraftClient(apiUrl=_API_URL, apiToken="secret-token")
     assert client._session.headers["Authorization"] == "Bearer secret-token"
+
+
+@pytest.mark.parametrize("call,method,path,body", [
+    (
+        lambda client: client.move_documents(["d1", "d2"], "f1"), "PUT", "/documents/move",
+        {"documentIds": ["d1", "d2"], "destination": {"folderId": "f1"}},
+    ),
+    (
+        lambda client: client.move_folders(["f2"], "f1"), "PUT", "/folders/move",
+        {"folderIds": ["f2"], "destination": {"parentFolderId": "f1"}},
+    ),
+    (lambda client: client.delete_folder("f1"), "DELETE", "/folders", {"folderIds": ["f1"]}),
+    (
+        lambda client: client.retitle_document("d1", "New title"), "PUT", "/blocks",
+        {"blocks": [{"id": "d1", "markdown": "New title"}]},
+    ),
+])
+def test_the_rename_endpoints_send_the_expected_request(monkeypatch, call, method, path, body):
+    captured = {}
+
+    def fakeRequest(self, method, url, **kwargs):
+        captured.update(method=method, url=url, json=kwargs.get("json"))
+        return FakeResponse(json_body={"items": []})
+
+    monkeypatch.setattr(requests.Session, "request", fakeRequest)
+    call(CraftClient(apiUrl=_API_URL, apiToken="tok"))
+
+    assert captured == {"method": method, "url": f"{_API_URL}{path}", "json": body}
+
+
+@pytest.mark.parametrize("response", [
+    FakeResponse(status_code=404, text="gone"), FakeResponse(json_body={"unexpected": []}),
+])
+def test_folder_documents_never_reports_an_unreadable_folder_as_empty(monkeypatch, response):
+    monkeypatch.setattr(requests.Session, "request", lambda self, method, url, **kwargs: response)
+    client = CraftClient(apiUrl=_API_URL, apiToken="tok")
+
+    with pytest.raises(CraftApiError):
+        client.folder_documents("f1")
+    # ADOPTION ONLY EVER READS THIS AS "NOTHING TO ADOPT", SO IT STAYS LENIENT
+    assert client.list_documents("f1") == []
