@@ -11,6 +11,9 @@ from aardvark_jd.add_category import add_category
 from aardvark_jd.add_id import add_id
 from aardvark_jd.initialiser import initialiser
 from aardvark_jd.add_project import add_project
+from aardvark_jd.rename import rename
+from aardvark_jd.set_emoji import set_emoji
+from aardvark_jd.todoist_client import TodoistApiError
 from aardvark_jd.todoist_sync import todoist_sync
 
 log = logging.getLogger("test_todoist_sync")
@@ -25,6 +28,8 @@ class FakeTodoistClient(object):
         self._counter = 0
         self.projects = []  # (id, name, parentId)
         self.descriptionsSet = []  # (projectId, description)
+        self.renames = []  # (projectId, name)
+        self.renameError = None
 
     def _next_id(self):
         self._counter += 1
@@ -42,6 +47,14 @@ class FakeTodoistClient(object):
 
     def update_project_description(self, projectId, description):
         self.descriptionsSet.append((projectId, description))
+
+    def rename_project(self, projectId, name):
+        if self.renameError:
+            raise self.renameError
+        self.renames.append((projectId, name))
+        self.projects = [
+            (pid, name if pid == projectId else oldName, parent) for pid, oldName, parent in self.projects
+        ]
 
     @staticmethod
     def project_url(projectId):
@@ -173,3 +186,119 @@ def test_todoist_sync_adopts_projects_already_in_the_account(dbConn, todoistSett
 
     assert summary["projects_created"] == 0
     assert fakeClient.projects == projectsAfterFirst
+
+
+# ---------------------------------------------------------------------- #
+# renaming in place
+# ---------------------------------------------------------------------- #
+
+@pytest.fixture
+def syncedProject(dbConn, todoistSettings, fakeClient):
+    """*an area, a category and a project ID, all mirrored once; returns the project ID's Todoist id*"""
+    add_area(log=log, dbConn=dbConn, domain="areas", title="Health", description="d").get()
+    add_category(log=log, dbConn=dbConn, domain="areas", areaRef="A10", title="Doctors", description="d").get()
+    add_area(log=log, dbConn=dbConn, domain="projects", title="Launches", description="d").get()
+    add_category(log=log, dbConn=dbConn, domain="projects", areaRef="P10", title="Website", description="d").get()
+    add_project(log=log, dbConn=dbConn, categoryRef="P11", projectTitle="Relaunch", templateName="blank").get()
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+    return _linked_project(dbConn)
+
+
+def _linked_project(dbConn):
+    idRow = db.get_id(dbConn, "projects", 11, 10)
+    return db.get_todoist_link(dbConn, "id", str(idRow["id_id"]))["todoist_project_id"]
+
+
+def _rename_relaunch(dbConn):
+    rename(log=log, dbConn=dbConn, ref="P11.10", title="Second launch", interactive=False).get()
+
+
+def _by_id(fakeClient):
+    return {pid: (name, parent) for pid, name, parent in fakeClient.projects}
+
+
+def test_a_renamed_project_keeps_its_todoist_project(dbConn, todoistSettings, fakeClient, syncedProject):
+    before = _by_id(fakeClient)
+
+    _rename_relaunch(dbConn)
+    summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    after = _by_id(fakeClient)
+    assert set(after) == set(before)
+    assert after[syncedProject] == ("P11.10 second launch", before[syncedProject][1])
+    assert _linked_project(dbConn) == syncedProject
+    assert summary["projects_created"] == 0
+    assert summary["warnings"] == []
+
+
+@pytest.mark.parametrize("ref,newName", [
+    ("A10", "A10-19 health🎯"), ("A11", "A11 doctors🎯"),
+    ("root.areas", "03 AREAS🎯"), ("root.projects", "02 PROJECTS🎯"),
+])
+def test_set_emoji_then_sync_does_not_duplicate_todoist_projects(
+    dbConn, todoistSettings, fakeClient, syncedProject, ref, newName,
+):
+    """*regression: matching by name alone made a second project and stranded the first one's tasks*"""
+    before = _by_id(fakeClient)
+
+    set_emoji(log=log, dbConn=dbConn, ref=ref, newEmoji="🎯").get()
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    after = _by_id(fakeClient)
+    assert set(after) == set(before)
+    assert [after[pid][0] for pid in before if after[pid] != before[pid]] == [newName]
+
+
+def test_a_deleted_todoist_project_is_recreated_under_the_new_name(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    fakeClient.projects = [project for project in fakeClient.projects if project[0] != syncedProject]
+
+    _rename_relaunch(dbConn)
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _linked_project(dbConn) != syncedProject
+    assert _by_id(fakeClient)[_linked_project(dbConn)][0] == "P11.10 second launch"
+
+
+def test_a_todoist_project_moved_elsewhere_is_left_alone(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    fakeClient.projects = [
+        (pid, name, None if pid == syncedProject else parent) for pid, name, parent in fakeClient.projects
+    ]
+
+    _rename_relaunch(dbConn)
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _by_id(fakeClient)[syncedProject] == ("P11.10 relaunch", None)
+    assert _by_id(fakeClient)[_linked_project(dbConn)][0] == "P11.10 second launch"
+
+
+def test_a_name_already_taken_in_todoist_leaves_both_projects_and_warns(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    fakeClient.create_project("P11.10 second launch", parentId=_by_id(fakeClient)[syncedProject][1])
+    _rename_relaunch(dbConn)
+    before = _by_id(fakeClient)
+
+    summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _by_id(fakeClient) == before
+    assert _linked_project(dbConn) == syncedProject
+    assert len(summary["warnings"]) == 1
+    assert "P11.10 second launch" in summary["warnings"][0]
+
+
+def test_a_refused_todoist_rename_keeps_the_link_and_warns(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    before = _by_id(fakeClient)
+    fakeClient.renameError = TodoistApiError("todoist API POST failed (400): bad name")
+
+    _rename_relaunch(dbConn)
+    summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _by_id(fakeClient) == before
+    assert _linked_project(dbConn) == syncedProject
+    assert "400" in summary["warnings"][0]

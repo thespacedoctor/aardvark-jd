@@ -135,6 +135,20 @@ class TodoistClient(object):
         """
         self._request("POST", f"/projects/{projectId}", json={"description": description})
 
+    def rename_project(self, projectId, name):
+        """
+        *rename an existing project in place, keeping its id, tasks and sections*
+
+        `name` is documented on the v1 "update project" endpoint, but has
+        not been confirmed against a live account.
+
+        **Key Arguments:**
+
+        - ``projectId`` -- the project's id
+        - ``name`` -- the project's new name
+        """
+        self._request("POST", f"/projects/{projectId}", json={"name": name})
+
     @staticmethod
     def project_url(projectId):
         """

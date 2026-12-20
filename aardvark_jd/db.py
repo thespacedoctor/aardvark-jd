@@ -1531,7 +1531,7 @@ def record_sync_failure(dbConn, mirror, reason, failureClass):
     - ``dbConn`` -- an open SQLite connection
     - ``mirror`` -- one of `MIRRORS`
     - ``reason`` -- the failure message, as shown to the user
-    - ``failureClass`` -- a `background_sync` reason class: `rate-limited`, `auth`, `network`, `not-found` or `unknown`
+    - ``failureClass`` -- a `background_sync` reason class: `rate-limited`, `auth`, `network`, `not-found`, `not-renamed` or `unknown`
     """
     dbConn.execute(
         "INSERT INTO sync_drift(mirror, last_failure_at, last_failure_reason, last_failure_class) "

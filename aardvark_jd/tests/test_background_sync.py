@@ -199,7 +199,7 @@ class _FakeEngine:
         outcome = self.outcomes.pop(0) if self.outcomes else None
         if isinstance(outcome, Exception):
             raise outcome
-        return {}
+        return outcome or {}
 
 
 @pytest.fixture
@@ -287,6 +287,21 @@ def test_a_drift_marker_records_the_reason_class(indexDb, monkeypatch):
     drifted = db.drifted_mirrors(indexDb)[0]
     assert drifted["last_failure_class"] == "auth"
     assert "bad token" in drifted["last_failure_reason"]
+
+
+def test_a_mirror_that_finishes_with_warnings_is_recorded_as_drifted(indexDb, monkeypatch):
+    """*a detached sync has no terminal, so an item it could not rename has to leave a marker*"""
+    engines = _patch_engines(
+        monkeypatch, gdrive=_FakeEngine([{"warnings": ["first was not renamed", "second was not renamed"]}]),
+    )
+
+    failures, abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert failures == [("gdrive", "first was not renamed; second was not renamed", "not-renamed")]
+    assert abandoned is False
+    assert engines["craft"].runs == 1
+    drifted = db.drifted_mirrors(indexDb)
+    assert [(row["mirror"], row["last_failure_class"]) for row in drifted] == [("gdrive", "not-renamed")]
 
 
 def test_run_sync_repeats_the_repair_when_a_mutation_arrived_mid_run(indexDb, systemRoot, monkeypatch):

@@ -96,6 +96,21 @@ def test_update_project_description_posts_to_the_project(monkeypatch):
     assert captured["json"] == {"description": "[Craft](url)"}
 
 
+def test_rename_project_posts_only_the_name(monkeypatch):
+    captured = {}
+
+    def fakeRequest(self, method, url, **kwargs):
+        captured.update(method=method, url=url, json=kwargs.get("json"))
+        return FakeResponse(json_body={"id": "proj-1", "name": "new"})
+
+    monkeypatch.setattr(requests.Session, "request", fakeRequest)
+    TodoistClient(apiToken="tok").rename_project("proj-1", "new")
+
+    assert captured["method"] == "POST"
+    assert captured["url"].endswith("/projects/proj-1")
+    assert captured["json"] == {"name": "new"}
+
+
 def test_project_url_and_app_url():
     assert TodoistClient.project_url("proj-1") == "https://app.todoist.com/app/project/proj-1"
     assert TodoistClient.project_app_url("proj-1") == "todoist://project?id=proj-1"

@@ -70,6 +70,12 @@ STALE_LOCK_CUTOFF_SECONDS = (
 )
 
 
+# THE DRIFT MARKER'S REASON CLASS FOR A MIRROR THAT SYNCED BUT LEFT SOMETHING
+# UNDER ITS OLD NAME. UNLIKE EVERY OTHER CLASS, RETRYING ALONE WILL NOT CLEAR
+# IT WHEN ANOTHER ITEM ALREADY HAS THE NEW NAME - THE USER HAS TO ACT.
+NOT_RENAMED = "not-renamed"
+
+
 class SyncBusy(Exception):
     """*raised when another sync already holds the lock; the caller sets the pending flag instead*"""
 
@@ -479,7 +485,7 @@ def run_mirrors(log, dbConn, settings, announce=None):
 
     **Return:**
 
-    - ``failures`` -- a list of `(mirror, reason, failureClass)`, empty if every enabled mirror succeeded
+    - ``failures`` -- a list of `(mirror, reason, failureClass)`, empty if every enabled mirror succeeded. A mirror that finished with warnings is listed with the class `NOT_RENAMED`.
     - ``abandoned`` -- `True` if any mirror exhausted its backoff budget, so the run must not loop
     """
     from aardvark_jd.craft_sync import craft_sync
@@ -507,7 +513,7 @@ def run_mirrors(log, dbConn, settings, announce=None):
         if not (settings.get(settingsKey) or {}).get("enabled"):
             continue
         try:
-            engine(
+            summary = engine(
                 log=log, dbConn=dbConn, settings=settings, budget=budget, announce=announce,
             ).get()
         except Exception as error:  # noqa: BLE001 - one mirror's failure must not stop the others
@@ -521,7 +527,14 @@ def run_mirrors(log, dbConn, settings, announce=None):
             db.record_sync_failure(dbConn, mirror, str(error), failureClass)
             failures.append((mirror, str(error), failureClass))
         else:
-            db.record_sync_success(dbConn, mirror)
+            warnings = summary.get("warnings")
+            if not warnings:
+                db.record_sync_success(dbConn, mirror)
+                continue
+            reason = "; ".join(warnings)
+            log.warning("%s synced with warnings: %s", mirror, reason)
+            db.record_sync_failure(dbConn, mirror, reason, NOT_RENAMED)
+            failures.append((mirror, reason, NOT_RENAMED))
 
     return failures, abandoned
 

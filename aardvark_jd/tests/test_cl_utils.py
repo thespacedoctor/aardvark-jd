@@ -1323,3 +1323,50 @@ def test_rename_hands_sync_to_the_background_unless_told_to_wait(connectedSystem
 
     cl_utils.main(docopt(doc, ["rename", "A11.10", "Heart unit", "--wait"]))
     assert (len(spawns), len(foregroundRuns)) == (1, 1)
+
+
+def test_an_item_a_sync_could_not_rename_is_reported_now_and_by_the_next_command(
+    connectedSystem, monkeypatch, capsys,
+):
+    import aardvark_jd.craft_sync as craftModule
+    from aardvark_jd import background_sync
+
+    class WarningEngine:
+        def __init__(self, **kwargs):
+            pass
+
+        def get(self):
+            return {"warnings": ["'old' was not renamed to 'new'\x1b[2J"]}
+
+    monkeypatch.setattr(craftModule, "craft_sync", WarningEngine)
+    monkeypatch.setattr(
+        background_sync, "spawn_detached", lambda pathToSettingsFile=None, log=None: 4321,
+    )
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, ["add_area", "A", "Health", "d", "--wait"]))
+    assert excInfo.value.code == 1
+    err = capsys.readouterr().err
+    assert "craft: 'old' was not renamed to 'new'" in err
+    assert "\x1b" not in err
+
+    cl_utils.main(docopt(doc, ["fd", "anything"]))
+    err = capsys.readouterr().err
+    assert "craft: 'old' was not renamed to 'new'" in err
+    assert "\x1b" not in err
+    assert "last sync failed" not in err
+
+
+def test_an_explicit_sync_prints_the_items_it_could_not_rename(isolatedHome, monkeypatch, capsys):
+    class WarningSync:
+        def __init__(self, **kwargs):
+            pass
+
+        def get(self):
+            return {
+                "folders_created": 0, "link_rows_written": 0, "warnings": ["'old' was not renamed to 'new'"],
+            }
+
+    _seededSystem(isolatedHome, capsys)
+    monkeypatch.setattr(cl_utils, "gdrive_sync", WarningSync)
+    cl_utils.main(docopt(doc, ["gdrive_sync"]))
+    assert "gdrive: 'old' was not renamed to 'new'" in capsys.readouterr().err
