@@ -105,3 +105,19 @@ Post-`--` tokens become `Argument`s before `extras()` runs, so this closes the
 (`cl_utils.py`) as-is - it is what holds the `-h` case shut - and do not add a
 non-`--json` Alfred call site of a free-text command. A comment on that function
 records the constraint.
+
+## A renamed ID's Todoist link to Craft is one sync behind
+
+**Status:** open. Raised while building `aardvark rename` (DY-2804).
+
+**What is wrong.** Craft cannot rename a folder, so a renamed ID gets a new Craft
+folder with a new link. Todoist syncs before Craft, so the project description
+written in that sync still links to the old Craft folder, which the Craft sync then
+deletes. The link is dead until the next sync. A new project has the same delay: its
+description gains a Craft link only on the second sync.
+
+**Why it was left.** The order `gdrive -> todoist -> craft` is fixed, because the
+Craft link row needs the Todoist link.
+
+**What a fix needs.** A second pass over the Todoist descriptions when a Craft sync
+has changed an ID's folder.

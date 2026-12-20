@@ -170,7 +170,7 @@ Create an API Connection from inside your Craft space (Connections tab in the si
 aardvark connect_craft <your-api-url> <your-api-token>
 ```
 
-The API URL is unique to that one connection (there's no shared global endpoint), so it has to come from Craft itself rather than being something aardvark can guess. This saves both values to your settings file and runs the first full mirror. From then on, `add_area`, `add_category`, `add_id`, `set_emoji` and `add_project` all push their changes to Craft automatically - if a push fails, the command still succeeds locally and prints a warning rather than aborting, since the filesystem and SQLite index are always the source of truth.
+The API URL is unique to that one connection (there's no shared global endpoint), so it has to come from Craft itself rather than being something aardvark can guess. This saves both values to your settings file and runs the first full mirror. From then on, `add_area`, `add_category`, `add_id`, `set_emoji`, `rename` and `add_project` all push their changes to Craft automatically - if a push fails, the command still succeeds locally and prints a warning rather than aborting, since the filesystem and SQLite index are always the source of truth.
 
 To backfill an existing system, or repair drift after a failed auto-push:
 
@@ -250,6 +250,42 @@ aardvark connect_dropbox <your-app-key> <your-app-secret>
 ```
 
 This opens a browser to authorise the app, prompts you to paste back the code Dropbox shows you, and stores a long-lived refresh token in your settings file - Dropbox access tokens themselves only last 4 hours, so aardvark re-exchanges the refresh token on every sync rather than needing you to reconnect. `craft_sync` mints each folder's share link once and caches it, so re-running doesn't re-request one that already exists.
+
+## Renaming an ID or project
+
+`rename <ref> <title>` changes the title of one ID. A project is an ID too, so the same command renames it:
+
+```bash
+aardvark rename A11.10 "Heart clinic"
+```
+
+```
+A11.10  /Users/you/My Life/03_AREAS🧭/A10_19_health🏥/A11_doctors🩺/A11.10_heart_clinic
+```
+
+The command renames the folder and updates the index. The code (`A11.10`) and the description do not change. The new title is spell-checked in the same way as in `add_id`.
+
+`rename` refuses areas, categories and the reserved `.00` to `.09` IDs. It also refuses an empty title and a title that contains `/`. A refused command changes nothing.
+
+The mirrors follow in the background, or before the command ends if you pass `--wait`:
+
+- **Google Drive and Todoist:** the existing folder or project gets the new name. It keeps its contents and its link.
+- **Craft:** the Craft API cannot rename a folder. The sync makes a new folder, moves every document and subfolder into it, and changes the title of the index document. It deletes the old folder only after it has listed that folder again and found it empty. Links to the old Craft folder stop working, but links to the documents inside it do not change.
+- **Dropbox:** aardvark forgets the saved share links for the old path, and the next sync asks for new ones.
+
+Links that you have already shared from Dropbox probably keep working, but this is not confirmed. The Dropbox Help Center does not say what happens to a share link when you rename its folder. Answers in the [Dropbox Community](https://community.dropbox.com/en/discussion/327043/renaming-folders-does-this-break-the-link-in-the-content-thats-in-the-folder) say that the link survives. Test an important link after you rename its folder.
+
+### If a mirror cannot use the new name
+
+Sometimes another folder or project already has the new name. The sync then leaves both items as they are, and the ID stays linked to the original one. It never merges or deletes them. Each later command prints a warning that names the item:
+
+```
+warning: gdrive: 'A11.10 cardiologist' was not renamed to 'A11.10 heart clinic', because another folder there has that name
+```
+
+Rename or move the other item in that service, then run `aardvark craft_sync`.
+
+You get a similar warning if an old Craft folder could not be emptied. The next sync tries again.
 
 ## Archiving an area, category or project
 
