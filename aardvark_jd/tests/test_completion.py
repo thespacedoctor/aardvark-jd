@@ -234,3 +234,9 @@ def test_id_completions_are_unchanged_because_ids_carry_no_emoji(seeded):
     pairs = completion.candidates(["av", "archive", "A11.", "-s", seeded], 2)
 
     assert dict(pairs)["A11.10"] == "Cardiologist"
+
+
+def test_rename_completes_ids_only(seeded):
+    """*areas and categories cannot be renamed, so offering one proposes a command that fails*"""
+    assert _values(completion.candidates(["av", "rename", "", "-s", seeded], 2)) == ["A11.10"]
+    assert completion.candidates(["av", "rename", "A11.10", "", "-s", seeded], 3) == []

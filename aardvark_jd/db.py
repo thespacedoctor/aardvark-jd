@@ -844,9 +844,9 @@ def update_category_emoji(dbConn, categoryId, emoji, folderName, folderPath):
     )
 
 
-def update_id_name(dbConn, idId, folderName, folderPath):
+def update_id_name(dbConn, idId, folderName, folderPath, title=None):
     """
-    *update an ID's folder name and folder path (without committing)*
+    *update an ID's folder name, folder path and optionally its title (without committing)*
 
     IDs carry no `emoji` column, unlike areas/categories/projects, so
     there's nothing to pass alongside the name/path.
@@ -857,11 +857,12 @@ def update_id_name(dbConn, idId, folderName, folderPath):
     - ``idId`` -- the ID's primary key
     - ``folderName`` -- the ID's new on-disk folder name
     - ``folderPath`` -- the ID's new absolute folder path
+    - ``title`` -- the ID's new title. Default `None`, which keeps the stored title.
     """
     dbConn.execute(
-        "UPDATE ids SET folder_name = ?, folder_path = ?, "
+        "UPDATE ids SET title = COALESCE(?, title), folder_name = ?, folder_path = ?, "
         "updated_at = strftime('%Y-%m-%d %H:%M:%S','now') WHERE id_id = ?",
-        (folderName, folderPath, idId),
+        (title, folderName, folderPath, idId),
     )
 
 

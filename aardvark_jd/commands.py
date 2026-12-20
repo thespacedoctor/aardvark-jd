@@ -42,6 +42,8 @@ COMMANDS = (
      ("category", COMPLETER_FREE, COMPLETER_FREE)),
     ("add_project", COMMON, "create a new project (a Johnny Decimal ID) in an existing project category, from a template or blank",
      ("projectCategory", COMPLETER_FREE)),
+    ("rename", COMMON, "change the title of an existing Johnny Decimal ID (projects included), renaming it in every mirror",
+     ("id", COMPLETER_FREE)),
     ("archive", COMMON, "retire an area, category or ID to the nearest archive folder, freeing its number",
      ("ref",)),
     ("fd", COMMON, "browse the index as a tree, or find in it by Johnny Decimal ref, keyword or phrase",

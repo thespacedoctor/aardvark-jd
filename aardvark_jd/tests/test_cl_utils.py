@@ -30,6 +30,8 @@ log.addHandler(logging.NullHandler())
     ("todoist_sync", "todoist_sync"),
     ("connect_gdrive my-client-id my-client-secret", "connect_gdrive"),
     ("gdrive_sync", "gdrive_sync"),
+    ("rename A11.10 Title", "rename"),
+    ("rename A11.10 Title --json -w", "rename"),
     ("archive A11.10", "archive"),
     ("archive A11.10 -y", "archive"),
     ("fd", "fd"),
@@ -1243,3 +1245,81 @@ def test_a_mutating_json_command_prints_the_object_and_no_prose(isolatedHome, ca
 
     jsonModule.loads(captured.out)
     assert "P10-19  " not in captured.out
+
+
+# ---------------------------------------------------------------------- #
+# `rename`
+# ---------------------------------------------------------------------- #
+
+def test_rename_prints_the_code_and_the_new_folder(isolatedHome, capsys):
+    _seededSystem(isolatedHome, capsys)
+
+    cl_utils.main(docopt(doc, ["rename", "A11.10", "Heart clinic"]))
+
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("A11.10  ")
+    assert out.endswith("A11.10_heart_clinic")
+
+
+def test_rename_json_returns_the_uniform_mutating_result(isolatedHome, capsys):
+    import json as jsonModule
+
+    _seededSystem(isolatedHome, capsys)
+
+    cl_utils.main(docopt(doc, ["rename", "A11.10", "Aadvark notes", "--json"]))
+    result = jsonModule.loads(capsys.readouterr().out)["result"]
+
+    assert result["action"] == "rename"
+    assert result["sync"] == "none"
+    assert result["corrections"] == []
+    assert result["suggestions"] == [{"token": "Aadvark", "index": 0, "suggested": "aardvark"}]
+    assert result["warnings"] == []
+    assert result["entity"]["code"] == "A11.10"
+    assert result["entity"]["title"] == "Aadvark notes"
+    assert result["entity"]["description"] == "heart"
+    assert result["entity"]["folder_path"].endswith("A11.10_aadvark_notes")
+
+
+@pytest.mark.parametrize("ref,title", [
+    ("A10-19", "New"), ("A11", "New"), ("A11.00", "New"), ("A11.10", ""), ("A11.10", "a/b"),
+])
+def test_rename_refusals_exit_non_zero(isolatedHome, capsys, ref, title):
+    import json as jsonModule
+
+    _seededSystem(isolatedHome, capsys)
+
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, ["rename", ref, title]))
+    assert excInfo.value.code == 1
+    assert capsys.readouterr().err.startswith("error: ")
+
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, ["rename", ref, title, "--json"]))
+    assert excInfo.value.code == 1
+    assert jsonModule.loads(capsys.readouterr().out)["error"]["message"]
+
+
+def test_rename_hands_sync_to_the_background_unless_told_to_wait(connectedSystem, monkeypatch, capsys):
+    from aardvark_jd import background_sync
+
+    spawns, foregroundRuns = [], []
+    monkeypatch.setattr(
+        background_sync, "spawn_detached",
+        lambda pathToSettingsFile=None, log=None: spawns.append(1) or 4321,
+    )
+    monkeypatch.setattr(
+        background_sync, "run_mirrors",
+        lambda log, dbConn, settings, announce=None: (foregroundRuns.append(1) or [], False),
+    )
+    for command in (
+        ["add_area", "A", "Health", "d"], ["add_category", "A10", "Doctors", "d"],
+        ["add_id", "A11", "Cardiologist", "d"],
+    ):
+        cl_utils.main(docopt(doc, command))
+    spawns.clear()
+
+    cl_utils.main(docopt(doc, ["rename", "A11.10", "Heart clinic"]))
+    assert (len(spawns), len(foregroundRuns)) == (1, 0)
+
+    cl_utils.main(docopt(doc, ["rename", "A11.10", "Heart unit", "--wait"]))
+    assert (len(spawns), len(foregroundRuns)) == (1, 1)

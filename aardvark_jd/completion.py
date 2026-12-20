@@ -196,7 +196,7 @@ def _from_index(dbConn, completer, prefix):
     **Key Arguments:**
 
     - ``dbConn`` -- a read-only SQLite connection to the active system's index
-    - ``completer`` -- `"area"`, `"category"`, `"projectCategory"`, `"ref"` or `"refOrTerm"`
+    - ``completer`` -- `"area"`, `"category"`, `"projectCategory"`, `"id"`, `"ref"` or `"refOrTerm"`
     - ``prefix`` -- the partially-typed word
 
     **Return:**
@@ -216,6 +216,9 @@ def _from_index(dbConn, completer, prefix):
         pairs = _categories(dbConn, domain="projects")
     elif completer == "ref":
         pairs = _areas(dbConn) + _categories(dbConn) + _ids(dbConn)
+    elif completer == "id":
+        # `rename` REFUSES AREAS AND CATEGORIES, SO IT MUST NOT OFFER THEM.
+        pairs = _ids(dbConn)
     elif completer == "refOrTerm":
         # SHARED BY `fd` (WHERE A BARE DOMAIN LETTER BROWSES THE WHOLE
         # DOMAIN) AND `cd` (WHERE IT JUMPS TO THE DOMAIN'S ROOT FOLDER) -

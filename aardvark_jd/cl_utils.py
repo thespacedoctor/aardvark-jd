@@ -9,6 +9,7 @@ Usage:
     aardvark add_category <area> <title> <description> [-e <emoji>] [--json] [-w] [-s <pathToSettingsFile>]
     aardvark add_id <category> <title> <description> [--json] [-w] [-s <pathToSettingsFile>]
     aardvark add_project <category> <projectTitle> [-t <templateName>] [--json] [-w] [-s <pathToSettingsFile>]
+    aardvark rename <ref> <title> [--json] [-w] [-s <pathToSettingsFile>]
     aardvark archive <ref> [-y] [--json] [-w] [-s <pathToSettingsFile>]
     aardvark fd [<term>...] [--json] [--archived] [-s <pathToSettingsFile>]
     aardvark cd <target> [-s <pathToSettingsFile>]
@@ -32,6 +33,7 @@ Commands:
     add_category                           add a new Johnny Decimal category to an existing area
     add_id                                 add a new Johnny Decimal ID to an existing category
     add_project                            create a new project (a Johnny Decimal ID) in an existing project category, from a template or blank
+    rename                                 change the title of an existing Johnny Decimal ID (projects included), renaming it in every mirror
     archive                                retire an area, category or ID to the nearest archive folder, freeing its number
     fd                                     browse the index as a tree, or find in it by Johnny Decimal ref, keyword or phrase
     cd                                     change directory into a domain, area, category or ID's folder
@@ -113,6 +115,7 @@ from aardvark_jd.initialiser import initialiser
 from aardvark_jd.install_alfred import install_alfred
 from aardvark_jd.add_project import add_project
 from aardvark_jd.open_craft import open_craft
+from aardvark_jd.rename import rename
 from aardvark_jd.repair_emoji import repair_emoji
 from aardvark_jd.search import search, format_result, tree
 from aardvark_jd.set_emoji import set_emoji
@@ -689,6 +692,21 @@ def _dispatch(a, log, indexDbConn, settings):
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
 
+    elif a["rename"]:
+        jsonRequested = a.get("jsonFlag")
+        code, folderPath, details = rename(
+            log=log, dbConn=indexDbConn, ref=a["ref"], title=a["title"], settings=settings,
+            interactive=_json_interactive(jsonRequested),
+        ).get()
+        if not jsonRequested:
+            print(f"{code}  {folderPath}")
+        sync = _hand_off_sync(a, log, indexDbConn, settings)
+        if jsonRequested:
+            _mutating_json(
+                "rename", folderPath, indexDbConn, settings, sync,
+                corrections=details["corrections"], suggestions=details["suggestions"],
+            )
+
     elif a["fd"]:
         if a.get("jsonFlag"):
             _fd_json(a, log, indexDbConn, settings)
@@ -717,7 +735,7 @@ def _dispatch(a, log, indexDbConn, settings):
         for warning in warnings:
             print(f"note: {warning}", file=sys.stderr)
         # `archive` MOVES FOLDERS THE MIRRORS ADOPT BY NAME, SO IT NEEDS THE
-        # SAME WHOLE-TREE REPAIR AS THE OTHER SIX MUTATING COMMANDS. ITS OWN
+        # SAME WHOLE-TREE REPAIR AS THE OTHER SEVEN MUTATING COMMANDS. ITS OWN
         # PER-MIRROR ARCHIVING ABOVE HANDLES THE MOVED ENTITY; THIS RECONCILES
         # THE INDEX DOCUMENTS THAT LISTED IT.
         sync = _hand_off_sync(a, log, indexDbConn, settings)
