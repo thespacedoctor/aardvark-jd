@@ -265,7 +265,7 @@ A11.10  /Users/you/My Life/03_AREAS🧭/A10_19_health🏥/A11_doctors🩺/A11.10
 
 The command renames the folder and updates the index. The code (`A11.10`) and the description do not change. The new title is spell-checked in the same way as in `add_id`.
 
-`rename` refuses areas, categories and the reserved `.00` to `.09` IDs. It also refuses an empty title and a title that contains `/`. A refused command changes nothing.
+`rename` refuses areas, categories and the reserved `.00` to `.09` IDs. It also refuses a title that is empty, contains `/` or a control character such as a line break, or makes a folder name longer than 255 bytes. A refused command changes nothing.
 
 The mirrors follow in the background, or before the command ends if you pass `--wait`:
 
@@ -280,12 +280,12 @@ Links that you have already shared from Dropbox probably keep working, but this 
 Sometimes another folder or project already has the new name. The sync then leaves both items as they are, and the ID stays linked to the original one. It never merges or deletes them. Each later command prints a warning that names the item:
 
 ```
-warning: gdrive: 'A11.10 cardiologist' was not renamed to 'A11.10 heart clinic', because another folder there has that name
+warning: gdrive: 'A11.10 cardiologist' was not renamed to 'A11.10 heart clinic', because another folder there has that name - rename or move one of them, then run `aardvark craft_sync`
 ```
 
-Rename or move the other item in that service, then run `aardvark craft_sync`.
+Rename or move the other item in that service, then run `aardvark craft_sync`. In Craft, the other folder can be an empty one that an interrupted sync left behind. If it is empty, you can delete it by hand.
 
-You get a similar warning if an old Craft folder could not be emptied. The next sync tries again.
+You get a different warning if an old Craft folder could not be emptied. In that case, run `aardvark craft_sync` to try again. The next background sync also tries again.
 
 ## Archiving an area, category or project
 

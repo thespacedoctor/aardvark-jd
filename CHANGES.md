@@ -5,6 +5,8 @@ g
 
 - **FEATURE:** `aardvark rename <ref> <title>` changes the title of an ID or project, and renames its folder, its index entry and its item in every mirror. In Craft, which cannot rename a folder, the contents move into a new folder and the old one is deleted once it is confirmed empty.
 - **ENHANCEMENT:** a sync that cannot give an item its new name leaves it alone, keeps its link, and reports it with the drift reason `not-renamed`.
+- **ENHANCEMENT:** changing `system.name` in the settings file now renames the system's root Todoist project and root Google Drive folder at the next sync, instead of creating a second one. Todoist needs one sync with this version first, to record its root project.
+- **FIXED:** `archive` forgets the cached Dropbox links of the archived folder only. A `_` or `%` in the folder name could also match its neighbors.
 - **FIXED:** `set_emoji` and `repair_emoji` no longer make the next sync create a second Google Drive folder or Todoist project. Linked items are found by their stored ID and renamed in place.
 - **ENHANCEMENT:** CI skips the test and check workflows when a change touches only `CHANGES.md`.
 - **FIXED:** `test.yml` runs the test suite on pull requests into `main` or `develop` and on pushes to `develop`. Its old `on: [tests]` trigger is not a GitHub event, so the suite never ran in CI.

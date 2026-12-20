@@ -121,3 +121,24 @@ Craft link row needs the Todoist link.
 
 **What a fix needs.** A second pass over the Todoist descriptions when a Craft sync
 has changed an ID's folder.
+
+## A killed Craft sync can leave an empty folder that blocks a rename
+
+**Status:** open. Raised during the review of `aardvark rename` (DY-2804).
+
+**What is wrong.** To rename an ID in Craft, the sync creates a folder with the new
+name and then records it in `craft_links`. If the process stops between those two
+steps, the new folder exists but nothing records that aardvark made it. The next sync
+sees a name that is already taken. It leaves both folders as they are and prints a
+warning, on every sync, until you act. No content is lost: everything is still in the
+old folder.
+
+**Why it was left.** Aardvark cannot tell its own empty folder from one that you made.
+A name that is already taken must leave both items untouched, so the sync does not
+adopt the folder.
+
+**What to do.** Open the folder with the new name in Craft. If it is empty, delete it
+by hand and run `aardvark craft_sync`.
+
+**What a fix needs.** A record of the intended rename, written before the folder is
+created, so that the next sync can recognize the folder as its own.
