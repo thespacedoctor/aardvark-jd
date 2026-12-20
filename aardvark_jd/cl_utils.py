@@ -271,7 +271,7 @@ def main(arguments=None):
                         _maybe_sync_gdrive(log, indexDbConn, settings)
                         _maybe_sync_todoist(log, indexDbConn, settings)
                         summary = craft_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-                        _print_mirror_warnings("craft", summary.get("warnings") or [])
+                        _print_summary_warnings("craft", summary)
                         print(
                             f"craft connected - folders created: {summary['folders_created']}, "
                             f"documents created: {summary['documents_created']}, "
@@ -308,7 +308,7 @@ def main(arguments=None):
                         _maybe_sync_gdrive(log, indexDbConn, settings)
                         _maybe_sync_todoist(log, indexDbConn, settings)
                         summary = craft_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-                        _print_mirror_warnings("craft", summary.get("warnings") or [])
+                        _print_summary_warnings("craft", summary)
                         print(
                             f"dropbox connected - link rows written: {summary['link_rows_written']}"
                         )
@@ -320,7 +320,7 @@ def main(arguments=None):
                         ).get()
                         settings = settings_writer.read_settings(pathToSettingsFile)
                         summary = gdrive_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-                        _print_mirror_warnings("gdrive", summary.get("warnings") or [])
+                        _print_summary_warnings("gdrive", summary)
                         print(
                             f"google drive connected - folders created: {summary['folders_created']}, "
                             f"link rows written: {summary['link_rows_written']}"
@@ -329,7 +329,7 @@ def main(arguments=None):
                         _maybe_sync_craft(log, indexDbConn, settings)
                     elif a["gdrive_sync"]:
                         summary = gdrive_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-                        _print_mirror_warnings("gdrive", summary.get("warnings") or [])
+                        _print_summary_warnings("gdrive", summary)
                         print(
                             f"google drive synced - folders created: {summary['folders_created']}, "
                             f"link rows written: {summary['link_rows_written']}"
@@ -343,7 +343,7 @@ def main(arguments=None):
                         ).get()
                         settings = settings_writer.read_settings(pathToSettingsFile)
                         summary = todoist_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-                        _print_mirror_warnings("todoist", summary.get("warnings") or [])
+                        _print_summary_warnings("todoist", summary)
                         print(
                             f"todoist connected - projects created: {summary['projects_created']}, "
                             f"descriptions updated: {summary['descriptions_updated']}"
@@ -351,7 +351,7 @@ def main(arguments=None):
                         _maybe_sync_craft(log, indexDbConn, settings)
                     elif a["todoist_sync"]:
                         summary = todoist_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-                        _print_mirror_warnings("todoist", summary.get("warnings") or [])
+                        _print_summary_warnings("todoist", summary)
                         print(
                             f"todoist synced - projects created: {summary['projects_created']}, "
                             f"descriptions updated: {summary['descriptions_updated']}"
@@ -442,7 +442,7 @@ def _report_sync_outcome(failures):
         return
     for mirror, reason, failureClass in failures:
         if failureClass == background_sync.NOT_RENAMED:
-            _print_mirror_warnings(mirror, [reason])
+            _print_mirror_warning(mirror, reason)
             continue
         print(
             f"warning: {mirror} sync failed ({failureClass}): {_printable(reason)}",
@@ -450,17 +450,29 @@ def _report_sync_outcome(failures):
         )
 
 
-def _print_mirror_warnings(mirror, warnings):
+def _print_mirror_warning(mirror, message):
     """
-    *print the items a sync finished without being able to rename*
+    *print one thing a sync finished without being able to rename*
 
     **Key Arguments:**
 
     - ``mirror`` -- the mirror's name, e.g. `"gdrive"`
-    - ``warnings`` -- the messages from the sync's summary
+    - ``message`` -- the warning, which says what to do about it
     """
-    for warning in warnings:
-        print(f"warning: {mirror}: {_printable(warning)}", file=sys.stderr)
+    print(f"warning: {mirror}: {_printable(message)}", file=sys.stderr)
+
+
+def _print_summary_warnings(mirror, summary):
+    """
+    *print every warning in a foreground sync's summary*
+
+    **Key Arguments:**
+
+    - ``mirror`` -- the mirror's name, e.g. `"gdrive"`
+    - ``summary`` -- the summary the sync returned
+    """
+    for warning in background_sync.summary_warnings(summary):
+        _print_mirror_warning(mirror, warning)
 
 
 def _warn_about_drift(indexDbConn):
@@ -479,8 +491,8 @@ def _warn_about_drift(indexDbConn):
     drifted = []
     for row in db.drifted_mirrors(indexDbConn):
         if row["last_failure_class"] == background_sync.NOT_RENAMED:
-            # "RUN IT AGAIN" IS THE WRONG ADVICE HERE, SO SAY WHAT IS WRONG.
-            _print_mirror_warnings(row["mirror"], [row["last_failure_reason"]])
+            # THE RECORDED REASON ALREADY SAYS WHAT TO DO ABOUT IT.
+            _print_mirror_warning(row["mirror"], row["last_failure_reason"])
         else:
             drifted.append(row)
     if not drifted:
@@ -563,7 +575,7 @@ def _maybe_sync_gdrive(log, indexDbConn, settings):
         return
     try:
         summary = gdrive_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-        _print_mirror_warnings("gdrive", summary.get("warnings") or [])
+        _print_summary_warnings("gdrive", summary)
     except Exception as error:
         print(f"warning: google drive sync failed: {error}", file=sys.stderr)
 
@@ -591,7 +603,7 @@ def _maybe_sync_todoist(log, indexDbConn, settings):
         return
     try:
         summary = todoist_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-        _print_mirror_warnings("todoist", summary.get("warnings") or [])
+        _print_summary_warnings("todoist", summary)
     except Exception as error:
         print(f"warning: todoist sync failed: {error}", file=sys.stderr)
 
@@ -614,7 +626,7 @@ def _maybe_sync_craft(log, indexDbConn, settings):
         return
     try:
         summary = craft_sync(log=log, dbConn=indexDbConn, settings=settings).get()
-        _print_mirror_warnings("craft", summary.get("warnings") or [])
+        _print_summary_warnings("craft", summary)
     except Exception as error:
         print(f"warning: craft sync failed: {error}", file=sys.stderr)
 

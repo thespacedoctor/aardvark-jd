@@ -12,9 +12,26 @@ Author
 : David Young
 """
 
+import collections
 import os
+import unicodedata
 
 from aardvark_jd import codes, db, folders, spell_check
+
+
+# THE LONGEST SINGLE FOLDER NAME macOS AND LINUX FILESYSTEMS STORE, IN BYTES.
+_MAX_FOLDER_NAME_BYTES = 255
+
+# CONTROL CHARACTERS, INVISIBLE FORMATTING (E.G. TEXT-DIRECTION OVERRIDES),
+# LONE SURROGATES, AND LINE AND PARAGRAPH SEPARATORS.
+_UNPRINTABLE_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")
+
+# THE ZERO-WIDTH NON-JOINER AND JOINER ARE `Cf`, BUT SOME SCRIPTS AND MANY
+# EMOJI (👩‍⚕️) ARE SPELLED WITH THEM.
+_ALLOWED_JOINERS = ("\u200c", "\u200d")
+
+# EVERYTHING ABOUT AN ID THAT A RENAME CHANGES IN ITS INDEX ROW.
+_RowState = collections.namedtuple("_RowState", ["title", "folderName", "folderPath"])
 
 
 class rename(object):
@@ -66,10 +83,11 @@ class rename(object):
 
         # EVERYTHING THAT CAN BE REFUSED IS REFUSED BEFORE ANY WRITE.
         domain, idRow = self._resolve_id()
-        self._validate_title()
+        self._validate_title(domain, idRow, self.title)
         details = spell_check.checked_title_details(
             self.title, self.settings, self.log, interactive=self.interactive,
         )
+        self._validate_title(domain, idRow, details["title"])
         folderPath = self._apply_title(domain, idRow, details["title"])
         code = codes.format_id_code(domain, idRow["ac_number"], idRow["item_number"])
 
@@ -99,14 +117,40 @@ class rename(object):
             raise ValueError(f"no ID '{self.ref}' in the index")
         return domain, idRow
 
-    def _validate_title(self):
+    def _validate_title(self, domain, idRow, title):
         """
-        *refuse a title that is empty or would change the folder's location*
+        *refuse a title that cannot be part of a folder name*
+
+        Run on the title as typed, and again on the one the spell-check
+        returns, since a correction can change it.
+
+        **Key Arguments:**
+
+        - ``domain`` -- the ID's domain
+        - ``idRow`` -- the ID's `ids` row
+        - ``title`` -- the title to check
         """
-        if not self.title:
+        if not title.strip():
             raise ValueError("the new title is empty")
-        if "/" in self.title:
-            raise ValueError(f"the new title '{self.title}' contains '/', which a folder name cannot hold")
+        if "/" in title:
+            raise ValueError(f"the new title {title!r} contains '/', which a folder name cannot hold")
+        if any(
+            unicodedata.category(character) in _UNPRINTABLE_CATEGORIES and character not in _ALLOWED_JOINERS
+            for character in title
+        ):
+            # `ascii` SO THE MESSAGE SHOWS THE CHARACTER INSTEAD OF EMITTING IT.
+            raise ValueError(f"the new title {ascii(title)} contains a control or other non-printable character")
+        nameBytes = len(self._folder_name(domain, idRow, title).encode("utf-8"))
+        if nameBytes > _MAX_FOLDER_NAME_BYTES:
+            raise ValueError(
+                f"the new title is too long - its folder name would be {nameBytes} bytes, "
+                f"and the limit is {_MAX_FOLDER_NAME_BYTES}"
+            )
+
+    @staticmethod
+    def _folder_name(domain, idRow, title):
+        """*the on-disk name the ID's folder gets with this title*"""
+        return folders.id_folder_name(domain, idRow["ac_number"], idRow["item_number"], title)
 
     def _apply_title(self, domain, idRow, title):
         """
@@ -122,28 +166,32 @@ class rename(object):
 
         - ``folderPath`` -- the ID folder's new absolute path
         """
-        oldFolderPath = idRow["folder_path"].rstrip("/")
-        newFolderName = folders.id_folder_name(domain, idRow["ac_number"], idRow["item_number"], title)
-        newFolderPath = f"{os.path.dirname(oldFolderPath)}/{newFolderName}"
+        oldState = _RowState(idRow["title"], idRow["folder_name"], idRow["folder_path"])
+        oldFolderPath = oldState.folderPath.rstrip("/")
+        newFolderName = self._folder_name(domain, idRow, title)
+        newState = _RowState(title, newFolderName, f"{os.path.dirname(oldFolderPath)}/{newFolderName}")
 
-        def update_row(folderName, folderPath):
-            # THE MOVER CALLS THIS A SECOND TIME WITH THE OLD PATH TO UNDO A
-            # FAILED RENAME, SO THE PATH SAYS WHICH TITLE BELONGS WITH IT.
-            rowTitle = title if folderPath == newFolderPath else idRow["title"]
-            db.update_id_name(self.dbConn, idRow["id_id"], folderName, folderPath, title=rowTitle)
+        def write(state):
+            db.update_id_name(
+                self.dbConn, idRow["id_id"], state.folderName, state.folderPath, title=state.title,
+            )
 
-        if newFolderPath == oldFolderPath:
+        if newState.folderPath == oldFolderPath:
             # THE MOVER RETURNS EARLY WHEN THE PATH IS UNCHANGED (E.G. ONLY
             # CAPITALS DIFFER), BUT THE INDEX STILL NEEDS THE NEW TITLE.
-            update_row(newFolderName, newFolderPath)
+            write(newState)
             self.dbConn.commit()
-            return newFolderPath
+            return newState.folderPath
 
         try:
-            folders.move_folder_and_reindex(self.dbConn, oldFolderPath, newFolderPath, update_row)
+            folders.move_folder_and_reindex(
+                self.dbConn, oldFolderPath, newState.folderPath,
+                updateRows=lambda _name, _path: write(newState),
+                restoreRows=lambda: write(oldState),
+            )
         except OSError as error:
             raise ValueError(f"could not rename '{oldFolderPath}': {error}") from error
 
         db.delete_dropbox_links_with_prefix(self.dbConn, oldFolderPath)
         self.dbConn.commit()
-        return newFolderPath
+        return newState.folderPath

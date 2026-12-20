@@ -70,14 +70,32 @@ STALE_LOCK_CUTOFF_SECONDS = (
 )
 
 
-# THE DRIFT MARKER'S REASON CLASS FOR A MIRROR THAT SYNCED BUT LEFT SOMETHING
-# UNDER ITS OLD NAME. UNLIKE EVERY OTHER CLASS, RETRYING ALONE WILL NOT CLEAR
-# IT WHEN ANOTHER ITEM ALREADY HAS THE NEW NAME - THE USER HAS TO ACT.
+# THE DRIFT MARKER'S REASON CLASS FOR A MIRROR THAT SYNCED BUT DID NOT FINISH
+# RENAMING SOMETHING. WHAT TO DO ABOUT IT VARIES - A TAKEN NAME NEEDS THE USER,
+# AN UNFINISHED CRAFT MOVE ONLY NEEDS ANOTHER SYNC - SO EACH WARNING SAYS SO
+# ITSELF, AND NO READER OF THIS CLASS SHOULD ADD ADVICE OF ITS OWN.
 NOT_RENAMED = "not-renamed"
 
 
 class SyncBusy(Exception):
     """*raised when another sync already holds the lock; the caller sets the pending flag instead*"""
+
+
+def summary_warnings(summary):
+    """
+    *the warnings a mirror's sync finished with*
+
+    **Key Arguments:**
+
+    - ``summary`` -- whatever the sync engine's `.get()` returned
+
+    **Return:**
+
+    - ``warnings`` -- a list of messages, empty if the summary carries none
+    """
+    if not isinstance(summary, dict):
+        return []
+    return [str(warning) for warning in summary.get("warnings") or []]
 
 
 def classify_failure(error):
@@ -527,7 +545,7 @@ def run_mirrors(log, dbConn, settings, announce=None):
             db.record_sync_failure(dbConn, mirror, str(error), failureClass)
             failures.append((mirror, str(error), failureClass))
         else:
-            warnings = summary.get("warnings")
+            warnings = summary_warnings(summary)
             if not warnings:
                 db.record_sync_success(dbConn, mirror)
                 continue

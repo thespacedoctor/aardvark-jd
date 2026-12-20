@@ -20,6 +20,7 @@ Author
 """
 
 import time
+from urllib.parse import quote
 
 import requests
 
@@ -282,7 +283,7 @@ class GDriveClient(object):
         - ``name`` -- the folder's new name
         """
         self._request(
-            "PATCH", f"/files/{folderId}",
+            "PATCH", f"/files/{quote(folderId, safe='')}",
             params={"fields": "id,name", "supportsAllDrives": "true"},
             json={"name": name},
         )

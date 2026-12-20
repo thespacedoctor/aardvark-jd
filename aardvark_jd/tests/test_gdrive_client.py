@@ -228,10 +228,10 @@ def test_rename_folder_patches_only_the_name(client, monkeypatch):
         return FakeResponse(json_body={"id": "f1", "name": "new"})
 
     monkeypatch.setattr(requests.Session, "request", fakeRequest)
-    client.rename_folder("f1", "new")
+    client.rename_folder("f1/../x?y", "new")
 
     assert captured["method"] == "PATCH"
-    assert captured["url"].endswith("/files/f1")
+    assert captured["url"].endswith("/files/f1%2F..%2Fx%3Fy")
     assert captured["json"] == {"name": "new"}
     assert "addParents" not in captured["params"]
     assert "removeParents" not in captured["params"]

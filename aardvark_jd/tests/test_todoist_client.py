@@ -104,10 +104,10 @@ def test_rename_project_posts_only_the_name(monkeypatch):
         return FakeResponse(json_body={"id": "proj-1", "name": "new"})
 
     monkeypatch.setattr(requests.Session, "request", fakeRequest)
-    TodoistClient(apiToken="tok").rename_project("proj-1", "new")
+    TodoistClient(apiToken="tok").rename_project("proj/1?x", "new")
 
     assert captured["method"] == "POST"
-    assert captured["url"].endswith("/projects/proj-1")
+    assert captured["url"].endswith("/projects/proj%2F1%3Fx")
     assert captured["json"] == {"name": "new"}
 
 

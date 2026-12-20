@@ -379,13 +379,16 @@ class gdrive_sync(object):
         currentName, url = self.childNames[parentId][folderId]
         if name in self.childIndex[parentId]:
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}', because another folder there has that name"
+                f"'{currentName}' was not renamed to '{name}', because another folder there has that name - "
+                "rename or move one of them, then run `aardvark craft_sync`"
             )
             return
         try:
             self.client.rename_folder(folderId, name)
         except GDriveApiError as error:
-            self.warnings.append(f"'{currentName}' was not renamed to '{name}': {error}")
+            self.warnings.append(
+                f"'{currentName}' was not renamed to '{name}' - run `aardvark craft_sync` to try again: {error}"
+            )
             return
         if self.childIndex[parentId].get(currentName) == (folderId, url):
             del self.childIndex[parentId][currentName]

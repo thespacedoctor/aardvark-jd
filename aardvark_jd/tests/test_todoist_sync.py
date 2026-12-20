@@ -302,3 +302,16 @@ def test_a_refused_todoist_rename_keeps_the_link_and_warns(
     assert _by_id(fakeClient) == before
     assert _linked_project(dbConn) == syncedProject
     assert "400" in summary["warnings"][0]
+
+
+def test_a_changed_system_name_renames_the_root_todoist_project(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    before = _by_id(fakeClient)
+    todoistSettings["system"]["name"] = "Renamed"
+
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    after = _by_id(fakeClient)
+    assert set(after) == set(before)
+    assert [(before[pid][0], after[pid][0]) for pid in before if after[pid] != before[pid]] == [("Test", "Renamed")]

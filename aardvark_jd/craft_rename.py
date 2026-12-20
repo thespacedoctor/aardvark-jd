@@ -29,6 +29,10 @@ from aardvark_jd import db
 from aardvark_jd.craft_client import CraftApiError
 
 
+# AN UNFINISHED MOVE IS PICKED UP BY THE NEXT SYNC, UNLIKE A NAME THAT IS TAKEN.
+_TRY_AGAIN = "run `aardvark craft_sync` to try again"
+
+
 class craft_rename(object):
     """
     *find an ID's linked Craft folder, moving its contents to a new folder if its name has changed*
@@ -87,8 +91,12 @@ class craft_rename(object):
             return folderId
 
         if (parentFolderId, name) in self.folderIndex:
+            # THIS CAN BE OUR OWN FOLDER, IF A SYNC WAS KILLED BETWEEN CREATING
+            # IT AND RECORDING IT. NOTHING PROVES THAT, SO IT IS NEVER ADOPTED.
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}', because another folder there has that name"
+                f"'{currentName}' was not renamed to '{name}', because another folder there has that name - "
+                "rename or move one of them, then run `aardvark craft_sync`. If the other folder is empty, "
+                "it may have been left by an interrupted sync, and you can delete it by hand"
             )
             return folderId
 
@@ -150,7 +158,9 @@ class craft_rename(object):
         if newFolderId is None:
             # THE NEW FOLDER WAS DELETED OR MOVED BY HAND PART-WAY. IT IS
             # REPLACED BY NAME IN THIS SYNC, AND THE MOVE RESUMES IN THE NEXT.
-            self.warnings.append(f"the contents of ID folder '{self._name_of(oldFolderId)}' are still to be moved")
+            self.warnings.append(
+                f"the contents of the old folder '{self._name_of(oldFolderId)}' are still to be moved - {_TRY_AGAIN}"
+            )
             return False
 
         try:
@@ -159,7 +169,8 @@ class craft_rename(object):
                 self._move_contents(oldFolderId, newFolderId)
                 if not self._is_empty(oldFolderId):
                     self.warnings.append(
-                        f"the old folder '{self._name_of(oldFolderId)}' was kept, because it is not empty"
+                        f"the old folder '{self._name_of(oldFolderId)}' was kept, because it could not be "
+                        f"confirmed empty - {_TRY_AGAIN}"
                     )
                     return False
                 self.client.delete_folder(oldFolderId)
@@ -167,7 +178,7 @@ class craft_rename(object):
         except CraftApiError as error:
             self.warnings.append(
                 f"the old folder '{self._name_of(oldFolderId)}' was kept, because its contents "
-                f"could not all be moved: {error}"
+                f"could not all be moved - {_TRY_AGAIN}: {error}"
             )
             return False
 
@@ -216,9 +227,15 @@ class craft_rename(object):
         """
         *list a folder again and say whether nothing at all is left in it*
 
-        Only a complete, successful answer counts. The folder tree's own
-        document count has to agree with the document listing, and a
-        listing that fails raises rather than reading as "empty".
+        Only a complete, successful answer counts. The `documentCount`
+        that `GET /folders` gives for the folder has to be present and
+        zero, and the separate document listing has to agree. A listing
+        that fails raises rather than reading as "empty".
+
+        In the live test of 2026-12-20, `GET /folders` returned
+        `documentCount` on every test folder, nested ones included. It
+        counted only the documents directly inside, and the old folder's
+        went from 1 to 0 when its document was moved out.
 
         **Key Arguments:**
 
@@ -229,7 +246,7 @@ class craft_rename(object):
         - ``isEmpty`` -- `True` if the folder is listed and holds no document and no subfolder
         """
         folder = self._live_folder(folderId)
-        if folder is None or folder.get("folders") or folder.get("documentCount"):
+        if folder is None or folder.get("folders") or folder.get("documentCount") != 0:
             return False
         return not self.client.folder_documents(folderId)
 

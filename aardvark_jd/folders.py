@@ -318,7 +318,7 @@ def create_reserved_system_ids(dbConn, domain, acNumber, containingFolderPath):
         db.insert_system_folder(dbConn, folderKey, folderName, folderPath)
 
 
-def move_folder_and_reindex(dbConn, oldFolderPath, newFolderPath, updateRows):
+def move_folder_and_reindex(dbConn, oldFolderPath, newFolderPath, updateRows, restoreRows=None):
     """
     *move a folder anywhere on disk and repoint the index at it, atomically*
 
@@ -341,6 +341,7 @@ def move_folder_and_reindex(dbConn, oldFolderPath, newFolderPath, updateRows):
     - ``oldFolderPath`` -- the folder's current absolute path
     - ``newFolderPath`` -- the folder's new absolute path, parent included
     - ``updateRows`` -- a callable taking `(newFolderName, newFolderPath)` that writes the target row(s), without committing
+    - ``restoreRows`` -- a callable taking no arguments that writes the target row(s) back if the move fails, without committing. Default `None`, which calls `updateRows` with the old name and path - enough only when those are all it changes.
 
     **Return:**
 
@@ -398,7 +399,10 @@ def move_folder_and_reindex(dbConn, oldFolderPath, newFolderPath, updateRows):
                 raise
             shutil.move(oldFolderPath, newFolderPath)
     except Exception:
-        updateRows(oldFolderName, oldFolderPath)
+        if restoreRows is not None:
+            restoreRows()
+        else:
+            updateRows(oldFolderName, oldFolderPath)
         db.rewrite_folder_path_prefix(dbConn, newFolderPath, oldFolderPath)
         dbConn.commit()
         raise

@@ -304,6 +304,16 @@ def test_a_mirror_that_finishes_with_warnings_is_recorded_as_drifted(indexDb, mo
     assert [(row["mirror"], row["last_failure_class"]) for row in drifted] == [("gdrive", "not-renamed")]
 
 
+@pytest.mark.parametrize("summary", ["finished", ["a"], 7, {"warnings": None}])
+def test_an_odd_summary_from_one_mirror_does_not_stop_the_others(indexDb, monkeypatch, summary):
+    engines = _patch_engines(monkeypatch, gdrive=_FakeEngine([summary]))
+
+    failures, _abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert failures == []
+    assert engines["todoist"].runs == engines["craft"].runs == 1
+
+
 def test_run_sync_repeats_the_repair_when_a_mutation_arrived_mid_run(indexDb, systemRoot, monkeypatch):
     """*the pending flag is re-checked on completion, so the loop drains as the user stops typing*"""
     craft = _FakeEngine([])

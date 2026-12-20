@@ -1155,6 +1155,8 @@ def test_an_old_craft_folder_that_is_not_empty_is_kept_until_it_is(
     assert len(summary["warnings"]) == 1
     assert "A11.10 cardiologist" in summary["warnings"][0]
 
+    assert "run `aardvark craft_sync` to try again" in summary["warnings"][0]
+
     # THE NEXT SYNC FINISHES THE JOB
     monkeypatch.setattr(fakeClient, "move_documents", realMove)
     summary = _craft(dbConn, craftSettings)
@@ -1176,6 +1178,7 @@ def test_an_old_craft_folder_is_kept_when_it_cannot_be_listed(
     summary = _craft(dbConn, craftSettings)
     assert fakeClient.foldersDeleted == []
     assert "500" in summary["warnings"][0]
+    assert "run `aardvark craft_sync` to try again" in summary["warnings"][0]
 
     monkeypatch.setattr(fakeClient, "folder_documents", realListing)
     _craft(dbConn, craftSettings)
@@ -1281,6 +1284,7 @@ def test_a_name_already_taken_in_craft_leaves_both_folders_and_warns(
         assert _id_link(dbConn)["craft_folder_id"] == syncedId["folder"]
         assert len(summary["warnings"]) == 1
         assert "A11.10 heart clinic" in summary["warnings"][0]
+        assert "try again" not in summary["warnings"][0]
 
 
 def test_a_deleted_craft_folder_is_recreated_under_the_new_name(
@@ -1323,3 +1327,53 @@ def test_archiving_an_id_part_way_through_a_craft_move_forgets_the_old_folder(
     db.delete_entity_links(dbConn, "id", idKey)
     for entityType in ("id", "id:index", "id:previous"):
         assert db.get_craft_link(dbConn, entityType, str(idKey)) is None
+
+
+def test_an_old_craft_folder_is_kept_when_its_document_count_is_missing(
+    dbConn, craftSettings, fakeClient, syncedId, monkeypatch,
+):
+    """*without the second witness there is no proof that the folder is empty*"""
+    realFolders = fakeClient.list_folders
+
+    def without_counts():
+        def strip(items):
+            return [
+                {"id": item["id"], "name": item["name"], "folders": strip(item["folders"])} for item in items
+            ]
+        return strip(realFolders())
+
+    monkeypatch.setattr(fakeClient, "list_folders", without_counts)
+    _retitle(dbConn)
+    summary = _craft(dbConn, craftSettings)
+
+    assert fakeClient.foldersDeleted == []
+    assert len(summary["warnings"]) == 1
+
+
+def test_a_new_craft_folder_left_by_a_killed_sync_is_untouched_until_the_user_deletes_it(
+    dbConn, craftSettings, fakeClient, syncedId, monkeypatch,
+):
+    """*the process died between creating the folder and recording it, so nothing proves it is ours*"""
+    realStart = db.start_craft_folder_move
+
+    def killed(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(db, "start_craft_folder_move", killed)
+    _retitle(dbConn)
+    with pytest.raises(KeyboardInterrupt):
+        _craft(dbConn, craftSettings)
+    monkeypatch.setattr(db, "start_craft_folder_move", realStart)
+    foldersBefore, documentsBefore = _folders(fakeClient), _documents(fakeClient)
+    orphanId = next(fid for fid, (name, _p) in foldersBefore.items() if name == "A11.10 heart clinic")
+
+    summary = _craft(dbConn, craftSettings)
+
+    assert _folders(fakeClient) == foldersBefore
+    assert _documents(fakeClient) == documentsBefore
+    assert "left by an interrupted sync" in summary["warnings"][0]
+    assert "delete it by hand" in summary["warnings"][0]
+
+    fakeClient.folders = [folder for folder in fakeClient.folders if folder[0] != orphanId]
+    _craft(dbConn, craftSettings)
+    _assert_everything_moved(dbConn, fakeClient, syncedId)

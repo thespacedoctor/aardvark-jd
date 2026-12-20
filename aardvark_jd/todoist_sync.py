@@ -288,13 +288,16 @@ class todoist_sync(object):
         parentId, currentName = self.projectPlaces[projectId]
         if (parentId, name) in self.projectIndex:
             self.warnings.append(
-                f"'{currentName}' was not renamed to '{name}', because another project there has that name"
+                f"'{currentName}' was not renamed to '{name}', because another project there has that name - "
+                "rename or move one of them, then run `aardvark craft_sync`"
             )
             return
         try:
             self.client.rename_project(projectId, name)
         except TodoistApiError as error:
-            self.warnings.append(f"'{currentName}' was not renamed to '{name}': {error}")
+            self.warnings.append(
+                f"'{currentName}' was not renamed to '{name}' - run `aardvark craft_sync` to try again: {error}"
+            )
             return
         if self.projectIndex.get((parentId, currentName)) == projectId:
             del self.projectIndex[(parentId, currentName)]

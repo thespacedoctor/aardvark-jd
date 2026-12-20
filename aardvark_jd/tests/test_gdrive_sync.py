@@ -361,3 +361,16 @@ def test_a_refused_drive_rename_keeps_the_link_and_warns(seeded):
     assert client.folders == before
     assert _linked_id(conn) == folderId
     assert "403" in summary["warnings"][0]
+
+
+def test_a_changed_system_name_renames_the_root_drive_folder(seeded):
+    conn, client, settings = seeded
+    _sync(conn, settings)
+    before = dict(client.folders)
+    settings["system"]["name"] = "Renamed"
+
+    _sync(conn, settings)
+
+    assert set(client.folders) == set(before)
+    changed = [(before[fid][0], client.folders[fid][0]) for fid in before if client.folders[fid] != before[fid]]
+    assert changed == [("Test", "Renamed")]

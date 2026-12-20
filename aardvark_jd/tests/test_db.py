@@ -451,3 +451,22 @@ def test_entities_with_links_without_a_filter_still_returns_everything(dbConn):
     db.insert_category(dbConn, areaId, "areas", 11, "Doctors", "", "🩺", "A11_doctors🩺", "/root/A11_doctors🩺")
 
     assert len(db.entities_with_links(dbConn)) == 2
+
+
+def test_dropbox_links_are_forgotten_by_literal_path_only():
+    """*`_` and `%` are ordinary characters in a folder name, and case matters*"""
+    conn = db.get_connection(":memory:")
+    db.initialise_schema(conn)
+    prefix = "/root/A11.10_100%_done"
+    kept = [
+        "/root/A11.10x100%_done/inner", "/root/A11.10_100 whole_done/inner",
+        "/root/a11.10_100%_DONE/inner", "/root/a11.10_100%_DONE", f"{prefix}_later", "/root",
+    ]
+    for path in [prefix, f"{prefix}/inner", f"{prefix}/inner/deep", *kept]:
+        db.upsert_dropbox_link(conn, path, "https://dropbox.example/x")
+
+    assert db.delete_dropbox_links_with_prefix(conn, prefix) == 3
+
+    rows = conn.execute("SELECT folder_path FROM dropbox_links").fetchall()
+    assert {row["folder_path"] for row in rows} == set(kept)
+    conn.close()

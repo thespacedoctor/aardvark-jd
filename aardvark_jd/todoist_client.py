@@ -21,6 +21,8 @@ Author
 : David Young
 """
 
+from urllib.parse import quote
+
 import requests
 
 from aardvark_jd import http_retry
@@ -147,7 +149,7 @@ class TodoistClient(object):
         - ``projectId`` -- the project's id
         - ``name`` -- the project's new name
         """
-        self._request("POST", f"/projects/{projectId}", json={"name": name})
+        self._request("POST", f"/projects/{quote(projectId, safe='')}", json={"name": name})
 
     @staticmethod
     def project_url(projectId):

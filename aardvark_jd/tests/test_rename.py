@@ -116,11 +116,38 @@ def test_refused_refs_change_nothing(dbConn, ref, message):
     assert _snapshot(dbConn) == before
 
 
-@pytest.mark.parametrize("title", ["", "   ", "Heart/Clinic", "/"])
+@pytest.mark.parametrize("title", [
+    "", "   ", "Heart/Clinic", "/",
+    "Heart\nClinic", "Heart\x1b[2JClinic", "Heart\x00Clinic", "Heart\x7fClinic", "Heart\tClinic",
+    "Heart\u202eClinic", "Heart\u2028Clinic", "Heart\ud800Clinic",
+    "x" * 249, "é" * 124 + "x",
+])
 def test_invalid_titles_change_nothing(dbConn, title):
     before = _snapshot(dbConn)
     with pytest.raises(ValueError, match="title"):
         _rename(dbConn, "A11.10", title)
+    assert _snapshot(dbConn) == before
+
+
+@pytest.mark.parametrize("title", ["x" * 248, "é" * 124, "Dr 👩\u200d⚕️", "Heart\u00a0clinic"])
+def test_long_and_unicode_titles_that_fit_are_accepted(dbConn, title):
+    """*`A11.10_` is 7 bytes, so 248 more fill a 255-byte folder name exactly*"""
+    _code, folderPath, _details = _rename(dbConn, "A11.10", title)
+    assert os.path.isdir(folderPath)
+    assert db.get_id(dbConn, "areas", 11, 10)["title"] == title
+
+
+@pytest.mark.parametrize("corrected", ["Heart/Clinic", "Heart\x1bClinic", "x" * 300, ""])
+def test_a_title_the_spell_check_makes_invalid_changes_nothing(dbConn, monkeypatch, corrected):
+    from aardvark_jd import spell_check
+
+    monkeypatch.setattr(
+        spell_check, "checked_title_details",
+        lambda *args, **kwargs: {"title": corrected, "corrections": [], "suggestions": []},
+    )
+    before = _snapshot(dbConn)
+    with pytest.raises(ValueError, match="title"):
+        _rename(dbConn, "A11.10", "Heart Clinic")
     assert _snapshot(dbConn) == before
 
 

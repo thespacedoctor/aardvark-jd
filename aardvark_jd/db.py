@@ -1517,6 +1517,9 @@ def delete_dropbox_links_with_prefix(dbConn, pathPrefix):
     dropping them means fresh ones are minted at the new path on the next
     sync.
 
+    Matched with `substr` rather than `LIKE`, for the reason given in
+    `rewrite_folder_path_prefix`.
+
     Does not commit - see `delete_area`.
 
     **Key Arguments:**
@@ -1528,9 +1531,11 @@ def delete_dropbox_links_with_prefix(dbConn, pathPrefix):
 
     - ``deleted`` -- how many rows were removed
     """
+    folderPath = pathPrefix.rstrip("/")
+    childPrefix = folderPath + "/"
     cursor = dbConn.execute(
-        "DELETE FROM dropbox_links WHERE folder_path = ? OR folder_path LIKE ? || '/%'",
-        (pathPrefix, pathPrefix),
+        "DELETE FROM dropbox_links WHERE folder_path = ? OR substr(folder_path, 1, ?) = ?",
+        (folderPath, len(childPrefix), childPrefix),
     )
     return cursor.rowcount
 
