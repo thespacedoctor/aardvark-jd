@@ -788,7 +788,7 @@ def _dispatch(a, log, indexDbConn, settings):
             answer = input(f"archive '{a['ref']}' and free its number? [y/N] ").strip().lower()
             if answer not in ("y", "yes"):
                 print("nothing archived")
-                return
+                return False
         code, archivedPath, warnings = archive(
             log=log, dbConn=indexDbConn, ref=a["ref"], settings=settings,
         ).get()
@@ -807,14 +807,14 @@ def _dispatch(a, log, indexDbConn, settings):
     elif a["open"]:
         if a.get("jsonFlag"):
             _open_json(a, indexDbConn, settings)
-            return
+            return False
 
         targetPath = a["path"]
         if not targetPath and sys.stdin.isatty():
             targetPath = browse(log=log, dbConn=indexDbConn, settings=settings).get()
             if not targetPath:
                 print("nothing selected")
-                return
+                return False
         label, openedUrls = open_craft(
             log=log, dbConn=indexDbConn, path=targetPath, settings=settings,
         ).get()
