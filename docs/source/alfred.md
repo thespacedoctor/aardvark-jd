@@ -120,6 +120,8 @@ aardvark open ~/some/folder --json
 
 Errors are part of the contract: a failure prints `{"aardvark_json": 1, "error": {"kind": …, "message": …}}` on **stdout** and exits non-zero, because Alfred reads stdout regardless of the exit code. `--archived` only shapes that output, so using it without `--json` is an error rather than a silent no-op.
 
+The mutating commands take `--wait` with `--json`. If a mirror fails, the command still prints its result on **stdout** and then exits with code 1, so stdout stays one JSON object. `sync` is `waited` in that result. The failed mirror is named on **stderr** and in the drift markers.
+
 ## Editing the workflow
 
 `info.plist` is committed, and Alfred's own visual editor is the tool that edits it. Alfred follows the symlink and writes straight into the working tree, so there is no second copy and no round trip:

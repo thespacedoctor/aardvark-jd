@@ -93,6 +93,7 @@ import json
 import os
 import re
 import sys
+from typing import NamedTuple
 
 from fundamentals import tools, times
 
@@ -357,8 +358,10 @@ def main(arguments=None):
                             f"descriptions updated: {summary['descriptions_updated']}"
                         )
                         _maybe_sync_craft(log, indexDbConn, settings)
-                    else:
-                        _dispatch(a, log, indexDbConn, settings)
+                    elif _dispatch(a, log, indexDbConn, settings):
+                        # A WAITED SYNC LEFT A MIRROR FAILED. THE COMMAND'S RESULT,
+                        # JSON INCLUDED, IS ALREADY PRINTED, SO ONLY THE EXIT CODE IS LEFT.
+                        sys.exit(1)
             finally:
                 indexDbConn.close()
 
@@ -504,6 +507,13 @@ def _warn_about_drift(indexDbConn):
     )
 
 
+class SyncOutcome(NamedTuple):
+    """*what `_hand_off_sync` did: the JSON `sync` label, and whether a waited sync left a mirror failed*"""
+
+    label: str
+    failed: bool
+
+
 def _hand_off_sync(a, log, indexDbConn, settings):
     """
     *give the remote mirroring to a detached process, or run it in the foreground under `--wait`*
@@ -517,7 +527,9 @@ def _hand_off_sync(a, log, indexDbConn, settings):
     **`--wait` exits non-zero if any mirror failed.** That does not mean
     the command failed: the folder, the index row and the Johnny Decimal
     code all exist. It means the entity was created and a mirror did not
-    sync.
+    sync. This function does not exit itself: it reports `failed` and
+    `_dispatch` exits once the command has printed its result, so under
+    `--json` the result still reaches stdout.
 
     **Key Arguments:**
 
@@ -528,10 +540,10 @@ def _hand_off_sync(a, log, indexDbConn, settings):
 
     **Return:**
 
-    - ``sync`` -- what became of the mirroring: `backgrounded`, `waited` or `none`. The JSON contract reports it; the prose path ignores it.
+    - ``sync`` -- a `SyncOutcome`. Its `label` is what became of the mirroring (`backgrounded`, `waited` or `none`), which the JSON contract reports. Its `failed` is `True` when a waited sync left a mirror failed.
     """
     if not any((settings.get(mirror) or {}).get("enabled") for mirror in db.MIRRORS):
-        return "none"
+        return SyncOutcome("none", False)
 
     rootPath = (settings.get("system") or {}).get("root_path")
 
@@ -540,14 +552,12 @@ def _hand_off_sync(a, log, indexDbConn, settings):
             log, indexDbConn, settings, rootPath, announce=_foreground_announcer(),
         )
         _report_sync_outcome(failures)
-        if failures:
-            sys.exit(1)
-        return "waited"
+        return SyncOutcome("waited", bool(failures))
 
     background_sync.spawn_detached(
         pathToSettingsFile=a.get("settingsFlag"), log=log,
     )
-    return "backgrounded"
+    return SyncOutcome("backgrounded", False)
 
 
 def _maybe_sync_gdrive(log, indexDbConn, settings):
@@ -641,7 +651,13 @@ def _dispatch(a, log, indexDbConn, settings):
     - ``log`` -- logger
     - ``indexDbConn`` -- an open SQLite connection to the active system's index
     - ``settings`` -- the aardvark settings dict
+
+    **Return:**
+
+    - ``syncFailed`` -- `True` when `--wait` ran a sync that left a mirror failed. The caller exits non-zero, after the command's result has been printed.
     """
+    sync = SyncOutcome("none", False)
+
     if a["add_project"]:
         jsonRequested = a.get("jsonFlag")
         code, title, folderPath, templateUsed, details = add_project(
@@ -654,7 +670,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "add_project", folderPath, indexDbConn, settings, sync,
+                "add_project", folderPath, indexDbConn, settings, sync.label,
                 template_used=templateUsed,
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
@@ -672,7 +688,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "add_area", folderPath, indexDbConn, settings, sync,
+                "add_area", folderPath, indexDbConn, settings, sync.label,
                 emoji_source=details["emoji_source"],
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
@@ -691,7 +707,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "add_category", folderPath, indexDbConn, settings, sync,
+                "add_category", folderPath, indexDbConn, settings, sync.label,
                 emoji_source=details["emoji_source"],
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
@@ -706,7 +722,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "set_emoji", folderPath, indexDbConn, settings, sync,
+                "set_emoji", folderPath, indexDbConn, settings, sync.label,
                 emoji_source=details["emoji_source"],
             )
 
@@ -716,7 +732,7 @@ def _dispatch(a, log, indexDbConn, settings):
             print("every folder already matches the current naming convention")
         for folderKey, folderPath in repaired:
             print(f"{folderKey}  {folderPath}")
-        _hand_off_sync(a, log, indexDbConn, settings)
+        sync = _hand_off_sync(a, log, indexDbConn, settings)
 
     elif a["add_id"]:
         domain, _ = codes.split_category_ref(a["category"])
@@ -731,7 +747,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "add_id", folderPath, indexDbConn, settings, sync,
+                "add_id", folderPath, indexDbConn, settings, sync.label,
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
 
@@ -746,7 +762,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "rename", folderPath, indexDbConn, settings, sync,
+                "rename", folderPath, indexDbConn, settings, sync.label,
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
 
@@ -783,7 +799,7 @@ def _dispatch(a, log, indexDbConn, settings):
         # THE INDEX DOCUMENTS THAT LISTED IT.
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
-            _archive_json(archivedPath, warnings, indexDbConn, sync)
+            _archive_json(archivedPath, warnings, indexDbConn, sync.label)
 
     elif a["open"]:
         if a.get("jsonFlag"):
@@ -801,6 +817,8 @@ def _dispatch(a, log, indexDbConn, settings):
         ).get()
         for serviceLabel, url in openedUrls:
             print(f"opened {label}  {serviceLabel}  {url}")
+
+    return sync.failed
 
 
 def _json_requested(arguments):
