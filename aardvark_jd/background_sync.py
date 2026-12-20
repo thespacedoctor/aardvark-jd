@@ -50,7 +50,7 @@ import time
 
 import requests
 
-from aardvark_jd import db, http_retry
+from aardvark_jd import db, folders, http_retry
 from aardvark_jd.craft_client import CraftApiError
 
 # A PID MUST FIT A C `int` OR `os.kill` RAISES `OverflowError` RATHER THAN
@@ -91,11 +91,11 @@ def summary_warnings(summary):
 
     **Return:**
 
-    - ``warnings`` -- a list of messages, empty if the summary carries none
+    - ``warnings`` -- a list of one-line messages that are safe to print, empty if the summary carries none
     """
     if not isinstance(summary, dict):
         return []
-    return [str(warning) for warning in summary.get("warnings") or []]
+    return [folders.printable_line(str(warning)) for warning in summary.get("warnings") or []]
 
 
 def _drift_reason(warnings):

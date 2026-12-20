@@ -588,3 +588,10 @@ def test_the_recorded_reason_of_a_failed_mirror_does_not_hold_a_whole_response_b
     reason = db.drifted_mirrors(indexDb)[0]["last_failure_reason"]
     assert reason.startswith("todoist API POST /projects/1 failed (502)")
     assert len(reason) < 500
+
+
+def test_a_warning_is_cleaned_before_it_is_logged_or_stored():
+    """*a warning can end in a remote error body, and the log can go straight to a terminal*"""
+    summary = {"warnings": ["'old' was\nnot renamed\x1b[2J \u202eto 'new 👩‍⚕️'"]}
+
+    assert background_sync.summary_warnings(summary) == ["'old' was not renamed[2J to 'new 👩‍⚕️'"]

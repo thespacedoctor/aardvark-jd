@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 
 import pytest
 import yaml
@@ -18,6 +19,13 @@ from aardvark_jd.todoist_sync import todoist_sync
 
 log = logging.getLogger("test_todoist_sync")
 log.addHandler(logging.NullHandler())
+
+
+@pytest.fixture(autouse=True)
+def _pin_darwin_platform(monkeypatch):
+    # A PROJECT'S DESCRIPTION HOLDS A HOOKMARK LINK, WHICH IS MACOS-ONLY. ELSEWHERE THE
+    # DESCRIPTION IS EMPTY AND NEVER WRITTEN, SO PIN THE PLATFORM.
+    monkeypatch.setattr(sys, "platform", "darwin")
 
 
 class FakeTodoistClient(object):

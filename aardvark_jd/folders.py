@@ -55,6 +55,12 @@ def is_unprintable(character):
     return unicodedata.category(character) in _UNPRINTABLE_CATEGORIES and character not in _ALLOWED_JOINERS
 
 
+def printable_line(text):
+    """*text on one line, without the control and invisible characters that could garble a terminal*"""
+    kept = "".join(character for character in text if character.isspace() or not is_unprintable(character))
+    return " ".join(kept.split())
+
+
 def short_name(name):
     """
     *an item's name on one line, made safe to print and cut to a length that is fit for a warning*
@@ -64,10 +70,7 @@ def short_name(name):
     character. The start is kept, because that is where the Johnny Decimal
     code is.
     """
-    printable = "".join(
-        character for character in name if character.isspace() or not is_unprintable(character)
-    )
-    name = " ".join(printable.split())
+    name = printable_line(name)
     return name if len(name) <= _SHORT_NAME_LENGTH else name[:_SHORT_NAME_LENGTH] + "..."
 
 

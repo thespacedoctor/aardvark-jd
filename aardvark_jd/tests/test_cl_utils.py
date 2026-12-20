@@ -1347,12 +1347,13 @@ def test_an_item_a_sync_could_not_rename_is_reported_now_and_by_the_next_command
     assert excInfo.value.code == 1
     err = capsys.readouterr().err
     assert "craft: 'old' was not renamed to 'new'" in err
-    assert "\x1b" not in err
+    # THE CONSOLE LOGGER MAY ADD COLOR CODES OF ITS OWN, SO LOOK FOR THE ONE IN THE WARNING
+    assert "\x1b[2J" not in err
 
     cl_utils.main(docopt(doc, ["fd", "anything"]))
     err = capsys.readouterr().err
     assert "craft: 'old' was not renamed to 'new'" in err
-    assert "\x1b" not in err
+    assert "\x1b[2J" not in err
     assert "last sync failed" not in err
 
 
