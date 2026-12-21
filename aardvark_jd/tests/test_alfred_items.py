@@ -518,6 +518,16 @@ def test_the_rename_pick_says_so_when_there_is_no_id_to_rename():
     assert payload["items"][0]["valid"] is False
 
 
+def test_the_rename_pick_leaves_out_an_id_whose_code_cannot_be_read():
+    """*a Script Filter that raises shows an empty list, so one odd record must not hide the rest*"""
+    contract = _renameContract()
+    contract["entities"] = [_entity(code="not a code", type="id"), *contract["entities"]]
+
+    payload = items.rename_payload(contract)
+
+    assert [row["variables"]["id"] for row in payload["items"]] == ["A11.10", "P11.10"]
+
+
 def test_the_rename_pick_forwards_a_contract_error():
     payload = items.rename_payload({
         "aardvark_json": json_output.AARDVARK_JSON_VERSION,

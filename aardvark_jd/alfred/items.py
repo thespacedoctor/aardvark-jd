@@ -399,7 +399,10 @@ def _is_renameable(entity):
     """*is this an ID that `aardvark rename` accepts? Projects are IDs; `.00` to `.09` are reserved*"""
     if entity.get("type") != "id":
         return False
-    _domain, _acNumber, itemNumber = codes.split_id_ref(entity["code"])
+    try:
+        _domain, _acNumber, itemNumber = codes.split_id_ref(entity.get("code", ""))
+    except ValueError:
+        return False
     return itemNumber >= folders.MIN_ITEM_NUMBER
 
 
