@@ -35,6 +35,10 @@ COMMAND_GATE_UID = "6F1B0A54-1C1E-4C3B-9C0A-2B7F1D0E5A08"
 COMMAND_ROUTER_UID = "6F1B0A54-1C1E-4C3B-9C0A-2B7F1D0E5A18"
 
 
+# ALFRED'S `argumenttype` VALUES: 1 IS "ARGUMENT OPTIONAL", 2 IS "NO ARGUMENT".
+OPTIONAL_ARGUMENT_TYPE = 1
+
+
 @functools.lru_cache(maxsize=1)
 def _plist():
     if not PLIST_PATH.exists():
@@ -117,6 +121,19 @@ def test_no_object_inlines_a_script_body():
 
 
 # --------------------------------------------------------- the connection graph
+
+def test_every_step_that_takes_typed_text_accepts_typing():
+    """*Alfred drops a "No Argument" step as soon as anything is typed, as seen in the `add_project` title step*"""
+    argumentTypes = {
+        entry["config"]["scriptfile"]: entry["config"]["argumenttype"]
+        for entry in _objects()
+        if entry["config"].get("scriptfile", "").endswith(("_arguments.sh", "_emoji.sh"))
+        and entry["type"] == "alfred.workflow.input.scriptfilter"
+    }
+
+    assert len(argumentTypes) >= 7
+    assert set(argumentTypes.values()) == {OPTIONAL_ARGUMENT_TYPE}, argumentTypes
+
 
 def test_object_uids_are_unique():
     uids = [entry["uid"] for entry in _objects()]
