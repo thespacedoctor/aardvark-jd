@@ -844,9 +844,9 @@ def update_category_emoji(dbConn, categoryId, emoji, folderName, folderPath):
     )
 
 
-def update_id_name(dbConn, idId, folderName, folderPath):
+def update_id_name(dbConn, idId, folderName, folderPath, title=None):
     """
-    *update an ID's folder name and folder path (without committing)*
+    *update an ID's folder name, folder path and optionally its title (without committing)*
 
     IDs carry no `emoji` column, unlike areas/categories/projects, so
     there's nothing to pass alongside the name/path.
@@ -857,11 +857,12 @@ def update_id_name(dbConn, idId, folderName, folderPath):
     - ``idId`` -- the ID's primary key
     - ``folderName`` -- the ID's new on-disk folder name
     - ``folderPath`` -- the ID's new absolute folder path
+    - ``title`` -- the ID's new title. Default `None`, which keeps the stored title.
     """
     dbConn.execute(
-        "UPDATE ids SET folder_name = ?, folder_path = ?, "
+        "UPDATE ids SET title = COALESCE(?, title), folder_name = ?, folder_path = ?, "
         "updated_at = strftime('%Y-%m-%d %H:%M:%S','now') WHERE id_id = ?",
-        (folderName, folderPath, idId),
+        (title, folderName, folderPath, idId),
     )
 
 
@@ -981,7 +982,53 @@ def get_craft_link(dbConn, entityType, entityKey):
     ).fetchone()
 
 
-def upsert_todoist_link(dbConn, entityType, entityKey, todoistProjectId=None, todoistUrl=None, description=None):
+def start_craft_folder_move(dbConn, idKey, oldFolderId, oldUrl, newFolderId, newUrl):
+    """
+    *point an ID at its new Craft folder, and remember the old one until it has been emptied*
+
+    Both rows land in one commit, so an interrupted sync can always tell
+    which folder is being emptied into which - see `craft_rename`.
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    - ``idKey`` -- the ID's `id_id`, cast to text
+    - ``oldFolderId`` -- the Craft folder being replaced
+    - ``oldUrl`` -- the old folder's deep link, or `None`
+    - ``newFolderId`` -- the Craft folder replacing it
+    - ``newUrl`` -- the new folder's deep link, or `None`
+    """
+    for entityType, folderId, url in (
+        ("id:previous", oldFolderId, oldUrl), ("id", newFolderId, newUrl),
+    ):
+        dbConn.execute(
+            "INSERT INTO craft_links(entity_type, entity_key, craft_folder_id, craft_url) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(entity_type, entity_key) DO UPDATE SET "
+            "craft_folder_id = excluded.craft_folder_id, craft_url = excluded.craft_url, "
+            "synced_at = strftime('%Y-%m-%d %H:%M:%S','now')",
+            (entityType, idKey, folderId, url),
+        )
+    dbConn.commit()
+
+
+def finish_craft_folder_move(dbConn, idKey):
+    """
+    *forget an ID's old Craft folder, now that nothing is left in it*
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    - ``idKey`` -- the ID's `id_id`, cast to text
+    """
+    dbConn.execute(
+        "DELETE FROM craft_links WHERE entity_type = 'id:previous' AND entity_key = ?", (idKey,),
+    )
+    dbConn.commit()
+
+
+def upsert_todoist_link(
+    dbConn, entityType, entityKey, todoistProjectId=None, todoistUrl=None, description=None, clearDescription=False,
+):
     """
     *record or refresh an entity's linked Todoist project*
 
@@ -993,19 +1040,23 @@ def upsert_todoist_link(dbConn, entityType, entityKey, todoistProjectId=None, to
     **Key Arguments:**
 
     - ``dbConn`` -- an open SQLite connection
-    - ``entityType`` -- `'area'` or `'category'` (under `03 AREAS`), or `'id'` (under `02 PROJECTS`)
-    - ``entityKey`` -- the entity's key: an `area_id`/`category_id`/`id_id` cast to text
+    - ``entityType`` -- `'area'` or `'category'` (under `03 AREAS`), `'id'` (under `02 PROJECTS`), or `'container'`
+    - ``entityKey`` -- the entity's key: an `area_id`/`category_id`/`id_id` cast to text, or the container's key
     - ``todoistProjectId`` -- the linked Todoist project's id, if any. Default `None`.
     - ``todoistUrl`` -- the linked Todoist project's shareable URL, if any. Default `None`.
     - ``description`` -- the project's last-written description, if any. Default `None`.
+    - ``clearDescription`` -- forget the stored description, because the link now points at a project it was never written to. Default `False`.
     """
+    descriptionSql = (
+        "excluded.description" if clearDescription else "COALESCE(excluded.description, todoist_links.description)"
+    )
     dbConn.execute(
         "INSERT INTO todoist_links(entity_type, entity_key, todoist_project_id, todoist_url, description) "
         "VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT(entity_type, entity_key) DO UPDATE SET "
         "todoist_project_id = COALESCE(excluded.todoist_project_id, todoist_links.todoist_project_id), "
         "todoist_url = COALESCE(excluded.todoist_url, todoist_links.todoist_url), "
-        "description = COALESCE(excluded.description, todoist_links.description), "
+        f"description = {descriptionSql}, "
         "synced_at = strftime('%Y-%m-%d %H:%M:%S','now')",
         (entityType, entityKey, todoistProjectId, todoistUrl, description),
     )
@@ -1445,8 +1496,9 @@ def delete_entity_links(dbConn, entityType, entityKey):
 
     Called on archive so the next sync neither refreshes nor re-links the
     entity. Craft link rows are keyed by several entity types for the one
-    entity (`id` for its folder, `id:index` for its index document), so the
-    `:index` variant is cleared alongside.
+    entity (`id` for its folder, `id:index` for its index document,
+    `id:previous` for a folder a rename is still emptying), so those
+    variants are cleared alongside.
 
     Does not commit - see `delete_area`.
 
@@ -1458,8 +1510,8 @@ def delete_entity_links(dbConn, entityType, entityKey):
     """
     for table in ("craft_links", "todoist_links", "gdrive_links"):
         dbConn.execute(
-            f"DELETE FROM {table} WHERE entity_type IN (?, ?) AND entity_key = ?",
-            (entityType, f"{entityType}:index", str(entityKey)),
+            f"DELETE FROM {table} WHERE entity_type IN (?, ?, ?) AND entity_key = ?",
+            (entityType, f"{entityType}:index", f"{entityType}:previous", str(entityKey)),
         )
 
 
@@ -1470,6 +1522,9 @@ def delete_dropbox_links_with_prefix(dbConn, pathPrefix):
     The folder has moved, so its old share links no longer describe it -
     dropping them means fresh ones are minted at the new path on the next
     sync.
+
+    Matched with `substr` rather than `LIKE`, for the reason given in
+    `rewrite_folder_path_prefix`.
 
     Does not commit - see `delete_area`.
 
@@ -1482,9 +1537,11 @@ def delete_dropbox_links_with_prefix(dbConn, pathPrefix):
 
     - ``deleted`` -- how many rows were removed
     """
+    folderPath = pathPrefix.rstrip("/")
+    childPrefix = folderPath + "/"
     cursor = dbConn.execute(
-        "DELETE FROM dropbox_links WHERE folder_path = ? OR folder_path LIKE ? || '/%'",
-        (pathPrefix, pathPrefix),
+        "DELETE FROM dropbox_links WHERE folder_path = ? OR substr(folder_path, 1, ?) = ?",
+        (folderPath, len(childPrefix), childPrefix),
     )
     return cursor.rowcount
 
@@ -1530,7 +1587,7 @@ def record_sync_failure(dbConn, mirror, reason, failureClass):
     - ``dbConn`` -- an open SQLite connection
     - ``mirror`` -- one of `MIRRORS`
     - ``reason`` -- the failure message, as shown to the user
-    - ``failureClass`` -- a `background_sync` reason class: `rate-limited`, `auth`, `network`, `not-found` or `unknown`
+    - ``failureClass`` -- a `background_sync` reason class: `rate-limited`, `auth`, `network`, `not-found`, `not-renamed` or `unknown`
     """
     dbConn.execute(
         "INSERT INTO sync_drift(mirror, last_failure_at, last_failure_reason, last_failure_class) "

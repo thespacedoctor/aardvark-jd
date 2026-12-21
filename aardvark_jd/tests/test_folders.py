@@ -136,3 +136,16 @@ def test_lowest_free_honours_a_step():
 
 def test_lowest_free_ignores_numbers_outside_the_range():
     assert folders._lowest_free([1, 2, 3], 10, 99) == 10
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("A11.10 heart clinic", "A11.10 heart clinic"),
+    ("A11.10\n\theart   clinic ", "A11.10 heart clinic"),
+    ("A11.10 \x1b[2Jheart\x07\x9b", "A11.10 [2Jheart"),
+    ("A11.10 \u202eheart\u2066 \u200fclinic", "A11.10 heart clinic"),
+    ("A11.10 doctor👩\u200d⚕️", "A11.10 doctor👩\u200d⚕️"),
+    ("\x1b" * 500 + "A11.10 heart", "A11.10 heart"),
+    ("A" * 101, "A" * 100 + "..."),
+])
+def test_short_name_is_safe_to_print(name, expected):
+    assert folders.short_name(name) == expected

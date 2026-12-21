@@ -199,7 +199,7 @@ class _FakeEngine:
         outcome = self.outcomes.pop(0) if self.outcomes else None
         if isinstance(outcome, Exception):
             raise outcome
-        return {}
+        return outcome or {}
 
 
 @pytest.fixture
@@ -287,6 +287,31 @@ def test_a_drift_marker_records_the_reason_class(indexDb, monkeypatch):
     drifted = db.drifted_mirrors(indexDb)[0]
     assert drifted["last_failure_class"] == "auth"
     assert "bad token" in drifted["last_failure_reason"]
+
+
+def test_a_mirror_that_finishes_with_warnings_is_recorded_as_drifted(indexDb, monkeypatch):
+    """*a detached sync has no terminal, so an item it could not rename has to leave a marker*"""
+    engines = _patch_engines(
+        monkeypatch, gdrive=_FakeEngine([{"warnings": ["first was not renamed", "second was not renamed"]}]),
+    )
+
+    failures, abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert failures == [("gdrive", "2 items were not fully renamed; first: first was not renamed", "not-renamed")]
+    assert abandoned is False
+    assert engines["craft"].runs == 1
+    drifted = db.drifted_mirrors(indexDb)
+    assert [(row["mirror"], row["last_failure_class"]) for row in drifted] == [("gdrive", "not-renamed")]
+
+
+@pytest.mark.parametrize("summary", ["finished", ["a"], 7, {"warnings": None}])
+def test_an_odd_summary_from_one_mirror_does_not_stop_the_others(indexDb, monkeypatch, summary):
+    engines = _patch_engines(monkeypatch, gdrive=_FakeEngine([summary]))
+
+    failures, _abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert failures == []
+    assert engines["todoist"].runs == engines["craft"].runs == 1
 
 
 def test_run_sync_repeats_the_repair_when_a_mutation_arrived_mid_run(indexDb, systemRoot, monkeypatch):
@@ -539,3 +564,34 @@ def test_set_pending_refuses_to_follow_a_symlink(systemRoot, tmp_path):
     background_sync.set_pending(systemRoot)  # MUST NOT RAISE
 
     assert target.read_text() == "do not clobber me"
+
+
+def test_the_recorded_reason_stays_short_however_many_items_are_not_renamed(indexDb, monkeypatch, caplog):
+    warnings = [f"'item {n}' was not renamed - run `aardvark craft_sync` to try again" for n in range(500)]
+    _patch_engines(monkeypatch, gdrive=_FakeEngine([{"warnings": warnings}]))
+
+    with caplog.at_level(logging.WARNING):
+        background_sync.run_mirrors(log, indexDb, {"gdrive": {"enabled": True}})
+
+    reason = db.drifted_mirrors(indexDb)[0]["last_failure_reason"]
+    assert reason == f"500 items were not fully renamed; first: {warnings[0]}"
+    # THE LOG STILL NAMES EVERY ITEM
+    assert "'item 499'" in caplog.text
+
+
+def test_the_recorded_reason_of_a_failed_mirror_does_not_hold_a_whole_response_body(indexDb, monkeypatch):
+    error = RuntimeError("todoist API POST /projects/1 failed (502): " + "<html>" * 2000)
+    _patch_engines(monkeypatch, todoist=_FakeEngine([error]))
+
+    background_sync.run_mirrors(log, indexDb, {"todoist": {"enabled": True}})
+
+    reason = db.drifted_mirrors(indexDb)[0]["last_failure_reason"]
+    assert reason.startswith("todoist API POST /projects/1 failed (502)")
+    assert len(reason) < 500
+
+
+def test_a_warning_is_cleaned_before_it_is_logged_or_stored():
+    """*a warning can end in a remote error body, and the log can go straight to a terminal*"""
+    summary = {"warnings": ["'old' was\nnot renamed\x1b[2J \u202eto 'new 👩‍⚕️'"]}
+
+    assert background_sync.summary_warnings(summary) == ["'old' was not renamed[2J to 'new 👩‍⚕️'"]

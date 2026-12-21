@@ -9,6 +9,7 @@ Usage:
     aardvark add_category <area> <title> <description> [-e <emoji>] [--json] [-w] [-s <pathToSettingsFile>]
     aardvark add_id <category> <title> <description> [--json] [-w] [-s <pathToSettingsFile>]
     aardvark add_project <category> <projectTitle> [-t <templateName>] [--json] [-w] [-s <pathToSettingsFile>]
+    aardvark rename <ref> <title> [--json] [-w] [-s <pathToSettingsFile>]
     aardvark archive <ref> [-y] [--json] [-w] [-s <pathToSettingsFile>]
     aardvark fd [<term>...] [--json] [--archived] [-s <pathToSettingsFile>]
     aardvark cd <target> [-s <pathToSettingsFile>]
@@ -32,6 +33,7 @@ Commands:
     add_category                           add a new Johnny Decimal category to an existing area
     add_id                                 add a new Johnny Decimal ID to an existing category
     add_project                            create a new project (a Johnny Decimal ID) in an existing project category, from a template or blank
+    rename                                 change the title of an existing Johnny Decimal ID (projects included), renaming it in every mirror
     archive                                retire an area, category or ID to the nearest archive folder, freeing its number
     fd                                     browse the index as a tree, or find in it by Johnny Decimal ref, keyword or phrase
     cd                                     change directory into a domain, area, category or ID's folder
@@ -91,6 +93,7 @@ import json
 import os
 import re
 import sys
+from typing import NamedTuple
 
 from fundamentals import tools, times
 
@@ -113,6 +116,7 @@ from aardvark_jd.initialiser import initialiser
 from aardvark_jd.install_alfred import install_alfred
 from aardvark_jd.add_project import add_project
 from aardvark_jd.open_craft import open_craft
+from aardvark_jd.rename import rename
 from aardvark_jd.repair_emoji import repair_emoji
 from aardvark_jd.search import search, format_result, tree
 from aardvark_jd.set_emoji import set_emoji
@@ -268,6 +272,7 @@ def main(arguments=None):
                         _maybe_sync_gdrive(log, indexDbConn, settings)
                         _maybe_sync_todoist(log, indexDbConn, settings)
                         summary = craft_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+                        _print_summary_warnings("craft", summary)
                         print(
                             f"craft connected - folders created: {summary['folders_created']}, "
                             f"documents created: {summary['documents_created']}, "
@@ -304,6 +309,7 @@ def main(arguments=None):
                         _maybe_sync_gdrive(log, indexDbConn, settings)
                         _maybe_sync_todoist(log, indexDbConn, settings)
                         summary = craft_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+                        _print_summary_warnings("craft", summary)
                         print(
                             f"dropbox connected - link rows written: {summary['link_rows_written']}"
                         )
@@ -315,6 +321,7 @@ def main(arguments=None):
                         ).get()
                         settings = settings_writer.read_settings(pathToSettingsFile)
                         summary = gdrive_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+                        _print_summary_warnings("gdrive", summary)
                         print(
                             f"google drive connected - folders created: {summary['folders_created']}, "
                             f"link rows written: {summary['link_rows_written']}"
@@ -323,6 +330,7 @@ def main(arguments=None):
                         _maybe_sync_craft(log, indexDbConn, settings)
                     elif a["gdrive_sync"]:
                         summary = gdrive_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+                        _print_summary_warnings("gdrive", summary)
                         print(
                             f"google drive synced - folders created: {summary['folders_created']}, "
                             f"link rows written: {summary['link_rows_written']}"
@@ -336,6 +344,7 @@ def main(arguments=None):
                         ).get()
                         settings = settings_writer.read_settings(pathToSettingsFile)
                         summary = todoist_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+                        _print_summary_warnings("todoist", summary)
                         print(
                             f"todoist connected - projects created: {summary['projects_created']}, "
                             f"descriptions updated: {summary['descriptions_updated']}"
@@ -343,13 +352,18 @@ def main(arguments=None):
                         _maybe_sync_craft(log, indexDbConn, settings)
                     elif a["todoist_sync"]:
                         summary = todoist_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+                        _print_summary_warnings("todoist", summary)
                         print(
                             f"todoist synced - projects created: {summary['projects_created']}, "
                             f"descriptions updated: {summary['descriptions_updated']}"
                         )
                         _maybe_sync_craft(log, indexDbConn, settings)
                     else:
-                        _dispatch(a, log, indexDbConn, settings)
+                        syncFailed = _dispatch(a, log, indexDbConn, settings)
+                        if syncFailed:
+                            # A WAITED SYNC LEFT A MIRROR FAILED. THE COMMAND'S RESULT,
+                            # JSON INCLUDED, IS ALREADY PRINTED, SO ONLY THE EXIT CODE IS LEFT.
+                            sys.exit(1)
             finally:
                 indexDbConn.close()
 
@@ -420,22 +434,51 @@ def _printable(text):
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", str(text))
 
 
-def _report_sync_outcome(failures):
+def _report_sync_outcome(failures, jsonRequested=False):
     """
     *print what a foreground sync did, one line per drifted mirror*
 
     **Key Arguments:**
 
     - ``failures`` -- `(mirror, reason, failureClass)` triples from `background_sync.run_sync`
+    - ``jsonRequested`` -- `True` under `--json`, where stdout must hold only the JSON object, so the success line goes to stderr
     """
     if not failures:
-        print("mirrors synced")
+        print("mirrors synced", file=sys.stderr if jsonRequested else sys.stdout)
         return
     for mirror, reason, failureClass in failures:
+        if failureClass == background_sync.NOT_RENAMED:
+            _print_mirror_warning(mirror, reason)
+            continue
         print(
             f"warning: {mirror} sync failed ({failureClass}): {_printable(reason)}",
             file=sys.stderr,
         )
+
+
+def _print_mirror_warning(mirror, message):
+    """
+    *print one thing a sync finished without being able to rename*
+
+    **Key Arguments:**
+
+    - ``mirror`` -- the mirror's name, e.g. `"gdrive"`
+    - ``message`` -- the warning, which says what to do about it
+    """
+    print(f"warning: {mirror}: {_printable(message)}", file=sys.stderr)
+
+
+def _print_summary_warnings(mirror, summary):
+    """
+    *print every warning in a foreground sync's summary*
+
+    **Key Arguments:**
+
+    - ``mirror`` -- the mirror's name, e.g. `"gdrive"`
+    - ``summary`` -- the summary the sync returned
+    """
+    for warning in background_sync.summary_warnings(summary):
+        _print_mirror_warning(mirror, warning)
 
 
 def _warn_about_drift(indexDbConn):
@@ -451,7 +494,13 @@ def _warn_about_drift(indexDbConn):
 
     - ``indexDbConn`` -- an open SQLite connection to the active system's index
     """
-    drifted = db.drifted_mirrors(indexDbConn)
+    drifted = []
+    for row in db.drifted_mirrors(indexDbConn):
+        if row["last_failure_class"] == background_sync.NOT_RENAMED:
+            # THE RECORDED REASON ALREADY SAYS WHAT TO DO ABOUT IT.
+            _print_mirror_warning(row["mirror"], row["last_failure_reason"])
+        else:
+            drifted.append(row)
     if not drifted:
         return
     names = ", ".join(row["mirror"] for row in drifted)
@@ -459,6 +508,13 @@ def _warn_about_drift(indexDbConn):
         f"warning: last sync failed for {names} - run `aardvark craft_sync --wait` to retry",
         file=sys.stderr,
     )
+
+
+class SyncOutcome(NamedTuple):
+    """*what `_hand_off_sync` did: the JSON `sync` label, and whether a waited sync left a mirror failed*"""
+
+    label: str
+    failed: bool
 
 
 def _hand_off_sync(a, log, indexDbConn, settings):
@@ -474,7 +530,9 @@ def _hand_off_sync(a, log, indexDbConn, settings):
     **`--wait` exits non-zero if any mirror failed.** That does not mean
     the command failed: the folder, the index row and the Johnny Decimal
     code all exist. It means the entity was created and a mirror did not
-    sync.
+    sync. This function does not exit itself: it reports `failed` and
+    `_dispatch` exits once the command has printed its result, so under
+    `--json` the result still reaches stdout.
 
     **Key Arguments:**
 
@@ -485,10 +543,10 @@ def _hand_off_sync(a, log, indexDbConn, settings):
 
     **Return:**
 
-    - ``sync`` -- what became of the mirroring: `backgrounded`, `waited` or `none`. The JSON contract reports it; the prose path ignores it.
+    - ``sync`` -- a `SyncOutcome`. Its `label` is what became of the mirroring (`backgrounded`, `waited` or `none`), which the JSON contract reports. Its `failed` is `True` when a waited sync left a mirror failed.
     """
     if not any((settings.get(mirror) or {}).get("enabled") for mirror in db.MIRRORS):
-        return "none"
+        return SyncOutcome("none", False)
 
     rootPath = (settings.get("system") or {}).get("root_path")
 
@@ -496,15 +554,13 @@ def _hand_off_sync(a, log, indexDbConn, settings):
         failures = background_sync.run_sync(
             log, indexDbConn, settings, rootPath, announce=_foreground_announcer(),
         )
-        _report_sync_outcome(failures)
-        if failures:
-            sys.exit(1)
-        return "waited"
+        _report_sync_outcome(failures, jsonRequested=bool(a.get("jsonFlag")))
+        return SyncOutcome("waited", bool(failures))
 
     background_sync.spawn_detached(
         pathToSettingsFile=a.get("settingsFlag"), log=log,
     )
-    return "backgrounded"
+    return SyncOutcome("backgrounded", False)
 
 
 def _maybe_sync_gdrive(log, indexDbConn, settings):
@@ -531,7 +587,8 @@ def _maybe_sync_gdrive(log, indexDbConn, settings):
     if not (settings.get("gdrive") or {}).get("enabled"):
         return
     try:
-        gdrive_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+        summary = gdrive_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+        _print_summary_warnings("gdrive", summary)
     except Exception as error:
         print(f"warning: google drive sync failed: {error}", file=sys.stderr)
 
@@ -558,7 +615,8 @@ def _maybe_sync_todoist(log, indexDbConn, settings):
     if not (settings.get("todoist") or {}).get("enabled"):
         return
     try:
-        todoist_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+        summary = todoist_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+        _print_summary_warnings("todoist", summary)
     except Exception as error:
         print(f"warning: todoist sync failed: {error}", file=sys.stderr)
 
@@ -580,7 +638,8 @@ def _maybe_sync_craft(log, indexDbConn, settings):
     if not (settings.get("craft") or {}).get("enabled"):
         return
     try:
-        craft_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+        summary = craft_sync(log=log, dbConn=indexDbConn, settings=settings).get()
+        _print_summary_warnings("craft", summary)
     except Exception as error:
         print(f"warning: craft sync failed: {error}", file=sys.stderr)
 
@@ -595,7 +654,13 @@ def _dispatch(a, log, indexDbConn, settings):
     - ``log`` -- logger
     - ``indexDbConn`` -- an open SQLite connection to the active system's index
     - ``settings`` -- the aardvark settings dict
+
+    **Return:**
+
+    - ``syncFailed`` -- `True` when `--wait` ran a sync that left a mirror failed. The caller exits non-zero, after the command's result has been printed.
     """
+    sync = SyncOutcome("none", False)
+
     if a["add_project"]:
         jsonRequested = a.get("jsonFlag")
         code, title, folderPath, templateUsed, details = add_project(
@@ -608,7 +673,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "add_project", folderPath, indexDbConn, settings, sync,
+                "add_project", folderPath, indexDbConn, settings, sync.label,
                 template_used=templateUsed,
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
@@ -626,7 +691,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "add_area", folderPath, indexDbConn, settings, sync,
+                "add_area", folderPath, indexDbConn, settings, sync.label,
                 emoji_source=details["emoji_source"],
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
@@ -645,7 +710,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "add_category", folderPath, indexDbConn, settings, sync,
+                "add_category", folderPath, indexDbConn, settings, sync.label,
                 emoji_source=details["emoji_source"],
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
@@ -660,7 +725,7 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "set_emoji", folderPath, indexDbConn, settings, sync,
+                "set_emoji", folderPath, indexDbConn, settings, sync.label,
                 emoji_source=details["emoji_source"],
             )
 
@@ -670,7 +735,7 @@ def _dispatch(a, log, indexDbConn, settings):
             print("every folder already matches the current naming convention")
         for folderKey, folderPath in repaired:
             print(f"{folderKey}  {folderPath}")
-        _hand_off_sync(a, log, indexDbConn, settings)
+        sync = _hand_off_sync(a, log, indexDbConn, settings)
 
     elif a["add_id"]:
         domain, _ = codes.split_category_ref(a["category"])
@@ -685,7 +750,22 @@ def _dispatch(a, log, indexDbConn, settings):
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
             _mutating_json(
-                "add_id", folderPath, indexDbConn, settings, sync,
+                "add_id", folderPath, indexDbConn, settings, sync.label,
+                corrections=details["corrections"], suggestions=details["suggestions"],
+            )
+
+    elif a["rename"]:
+        jsonRequested = a.get("jsonFlag")
+        code, folderPath, details = rename(
+            log=log, dbConn=indexDbConn, ref=a["ref"], title=a["title"], settings=settings,
+            interactive=_json_interactive(jsonRequested),
+        ).get()
+        if not jsonRequested:
+            print(f"{code}  {folderPath}")
+        sync = _hand_off_sync(a, log, indexDbConn, settings)
+        if jsonRequested:
+            _mutating_json(
+                "rename", folderPath, indexDbConn, settings, sync.label,
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
 
@@ -708,7 +788,7 @@ def _dispatch(a, log, indexDbConn, settings):
             answer = input(f"archive '{a['ref']}' and free its number? [y/N] ").strip().lower()
             if answer not in ("y", "yes"):
                 print("nothing archived")
-                return
+                return False
         code, archivedPath, warnings = archive(
             log=log, dbConn=indexDbConn, ref=a["ref"], settings=settings,
         ).get()
@@ -717,29 +797,31 @@ def _dispatch(a, log, indexDbConn, settings):
         for warning in warnings:
             print(f"note: {warning}", file=sys.stderr)
         # `archive` MOVES FOLDERS THE MIRRORS ADOPT BY NAME, SO IT NEEDS THE
-        # SAME WHOLE-TREE REPAIR AS THE OTHER SIX MUTATING COMMANDS. ITS OWN
+        # SAME WHOLE-TREE REPAIR AS THE OTHER SEVEN MUTATING COMMANDS. ITS OWN
         # PER-MIRROR ARCHIVING ABOVE HANDLES THE MOVED ENTITY; THIS RECONCILES
         # THE INDEX DOCUMENTS THAT LISTED IT.
         sync = _hand_off_sync(a, log, indexDbConn, settings)
         if jsonRequested:
-            _archive_json(archivedPath, warnings, indexDbConn, sync)
+            _archive_json(archivedPath, warnings, indexDbConn, sync.label)
 
     elif a["open"]:
         if a.get("jsonFlag"):
             _open_json(a, indexDbConn, settings)
-            return
+            return False
 
         targetPath = a["path"]
         if not targetPath and sys.stdin.isatty():
             targetPath = browse(log=log, dbConn=indexDbConn, settings=settings).get()
             if not targetPath:
                 print("nothing selected")
-                return
+                return False
         label, openedUrls = open_craft(
             log=log, dbConn=indexDbConn, path=targetPath, settings=settings,
         ).get()
         for serviceLabel, url in openedUrls:
             print(f"opened {label}  {serviceLabel}  {url}")
+
+    return sync.failed
 
 
 def _json_requested(arguments):

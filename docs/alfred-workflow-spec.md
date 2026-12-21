@@ -266,7 +266,7 @@ Behaviour to test:
 - `emoji_source` is `offline`, `chosen` or `deferred`. It no longer has a `claude` value. Present only for `add_area`, `add_category`, `set_emoji`.
 - `corrections` is the substitutions **applied** by the CLI path, `[]` when none were made or the check was skipped.
 - `suggestions` is the field this specification adds, and it is not a synonym for `corrections`. It carries suggestions **offered and not yet accepted**, which is what the confirmation screen renders. `index` is the token position from `spell_check.tokenise`, so a row can substitute without re-parsing the title. Because `--json` never prompts and headless `add_*` skips the check, **`--json` must run suspect-token detection anyway** — otherwise `corrections` would be `[]` in exactly the case Alfred needs filled.
-- `sync` is `backgrounded`, `waited` or `none`.
+- `sync` is `backgrounded`, `waited` or `none`. Under `--wait`, a mirror that fails does not change it: the result is printed on stdout as usual, `sync` stays `waited`, the warning goes to stderr, and the exit code is 1.
 - `template_used` is `add_project` only.
 - `warnings` is always present, `[]` when empty.
 - `repair_emoji` returns `"entities": [ … ]` in place of `entity`, since it repairs many folders at once.

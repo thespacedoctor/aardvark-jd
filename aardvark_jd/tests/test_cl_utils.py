@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import sys
@@ -30,6 +31,8 @@ log.addHandler(logging.NullHandler())
     ("todoist_sync", "todoist_sync"),
     ("connect_gdrive my-client-id my-client-secret", "connect_gdrive"),
     ("gdrive_sync", "gdrive_sync"),
+    ("rename A11.10 Title", "rename"),
+    ("rename A11.10 Title --json -w", "rename"),
     ("archive A11.10", "archive"),
     ("archive A11.10 -y", "archive"),
     ("fd", "fd"),
@@ -516,6 +519,106 @@ def test_the_wait_flag_exits_non_zero_when_a_mirror_fails(connectedSystem, monke
     assert "craft sync failed (rate-limited)" in capsys.readouterr().err
 
 
+_AREA = ["add_area", "A", "Health", "d"]
+_CATEGORY = ["add_category", "A10", "Doctors", "d"]
+_ID = ["add_id", "A11", "Cardiologist", "d"]
+_PROJECT_AREA = ["add_area", "P", "Work", "d"]
+_PROJECT_CATEGORY = ["add_category", "P10", "Clients", "d"]
+
+
+@pytest.mark.parametrize(
+    ("setup", "command", "action"),
+    [
+        ([], _AREA, "add_area"),
+        ([_AREA], _CATEGORY, "add_category"),
+        ([_AREA, _CATEGORY], _ID, "add_id"),
+        ([_PROJECT_AREA, _PROJECT_CATEGORY], ["add_project", "P11", "Website"], "add_project"),
+        ([_AREA, _CATEGORY, _ID], ["rename", "A11.10", "Heart clinic"], "rename"),
+        ([_AREA], ["set_emoji", "A10-19", "Y"], "set_emoji"),
+        ([_AREA, _CATEGORY, _ID], ["archive", "A11.10"], "archive"),
+    ],
+)
+def test_json_wait_prints_the_result_then_exits_non_zero_when_a_mirror_fails(
+    connectedSystem, monkeypatch, capsys, setup, command, action,
+):
+    """*a script reads the result from stdout and the failed mirror from the exit code*"""
+    from aardvark_jd import background_sync
+
+    monkeypatch.setattr(
+        background_sync, "spawn_detached", lambda pathToSettingsFile=None, log=None: 4321,
+    )
+    for setupCommand in setup:
+        cl_utils.main(docopt(doc, setupCommand))
+    monkeypatch.setattr(
+        background_sync, "run_mirrors",
+        lambda log, dbConn, settings, announce=None: ([("craft", "429 rate limited", "rate-limited")], False),
+    )
+    capsys.readouterr()
+
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, [*command, "--json", "--wait"]))
+
+    captured = capsys.readouterr()
+    assert excInfo.value.code == 1
+    result = json.loads(captured.out)["result"]
+    assert result["action"] == action
+    assert result["sync"] == "waited"
+    assert "craft sync failed (rate-limited)" in captured.err
+    assert "craft sync failed" not in captured.out
+
+
+def test_wait_without_json_still_prints_the_prose_before_exiting_non_zero(
+    connectedSystem, monkeypatch, capsys,
+):
+    """*the `--json` change leaves the prose path alone*"""
+    from aardvark_jd import background_sync
+
+    monkeypatch.setattr(
+        background_sync, "run_mirrors",
+        lambda log, dbConn, settings, announce=None: ([("craft", "429 rate limited", "rate-limited")], False),
+    )
+
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, ["add_area", "A", "Health", "d", "--wait"]))
+
+    assert excInfo.value.code == 1
+    assert "A10-19" in capsys.readouterr().out
+
+
+def test_json_wait_keeps_stdout_one_json_object_when_every_mirror_syncs(
+    connectedSystem, monkeypatch, capsys,
+):
+    """*the success line would otherwise land in front of the JSON object*"""
+    from aardvark_jd import background_sync
+
+    monkeypatch.setattr(
+        background_sync, "run_mirrors",
+        lambda log, dbConn, settings, announce=None: ([], False),
+    )
+
+    cl_utils.main(docopt(doc, ["add_area", "A", "Health", "d", "--json", "--wait"]))
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["result"]["sync"] == "waited"
+    assert "mirrors synced" in captured.err
+
+
+def test_repair_emoji_wait_exits_non_zero_when_a_mirror_fails(connectedSystem, monkeypatch, capsys):
+    """*`repair_emoji` has no JSON, but its failed mirror must still reach the exit code*"""
+    from aardvark_jd import background_sync
+
+    monkeypatch.setattr(
+        background_sync, "run_mirrors",
+        lambda log, dbConn, settings, announce=None: ([("craft", "429 rate limited", "rate-limited")], False),
+    )
+
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, ["repair_emoji", "--wait"]))
+
+    assert excInfo.value.code == 1
+    assert "craft sync failed (rate-limited)" in capsys.readouterr().err
+
+
 def test_a_later_command_warns_that_the_last_sync_failed(connectedSystem, monkeypatch, capsys):
     """*the drift marker is what makes a failure in a detached process visible at all*"""
     from aardvark_jd import background_sync
@@ -953,16 +1056,19 @@ def test_the_sync_label_says_what_became_of_the_mirroring(isolatedHome, monkeypa
     )
     settings = {"system": {"root_path": str(isolatedHome)}, "craft": {"enabled": True}}
 
-    label = cl_utils._hand_off_sync({}, log, None, settings)
+    outcome = cl_utils._hand_off_sync({}, log, None, settings)
 
-    assert label == "backgrounded"
+    assert outcome == cl_utils.SyncOutcome(label="backgrounded", failed=False)
     assert spawned
 
 
 def test_the_sync_label_is_none_when_no_mirror_is_connected(isolatedHome):
     settings = {"system": {"root_path": str(isolatedHome)}}
 
-    assert cl_utils._hand_off_sync({}, log, None, settings) == "none"
+    outcome = cl_utils._hand_off_sync({}, log, None, settings)
+
+    assert outcome.label == "none"
+    assert outcome.failed is False
 
 
 def test_add_id_json_carries_the_new_entity_record(isolatedHome, capsys, monkeypatch):
@@ -1243,3 +1349,129 @@ def test_a_mutating_json_command_prints_the_object_and_no_prose(isolatedHome, ca
 
     jsonModule.loads(captured.out)
     assert "P10-19  " not in captured.out
+
+
+# ---------------------------------------------------------------------- #
+# `rename`
+# ---------------------------------------------------------------------- #
+
+def test_rename_prints_the_code_and_the_new_folder(isolatedHome, capsys):
+    _seededSystem(isolatedHome, capsys)
+
+    cl_utils.main(docopt(doc, ["rename", "A11.10", "Heart clinic"]))
+
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("A11.10  ")
+    assert out.endswith("A11.10_heart_clinic")
+
+
+def test_rename_json_returns_the_uniform_mutating_result(isolatedHome, capsys):
+    import json as jsonModule
+
+    _seededSystem(isolatedHome, capsys)
+
+    cl_utils.main(docopt(doc, ["rename", "A11.10", "Aadvark notes", "--json"]))
+    result = jsonModule.loads(capsys.readouterr().out)["result"]
+
+    assert result["action"] == "rename"
+    assert result["sync"] == "none"
+    assert result["corrections"] == []
+    assert result["suggestions"] == [{"token": "Aadvark", "index": 0, "suggested": "aardvark"}]
+    assert result["warnings"] == []
+    assert result["entity"]["code"] == "A11.10"
+    assert result["entity"]["title"] == "Aadvark notes"
+    assert result["entity"]["description"] == "heart"
+    assert result["entity"]["folder_path"].endswith("A11.10_aadvark_notes")
+
+
+@pytest.mark.parametrize("ref,title", [
+    ("A10-19", "New"), ("A11", "New"), ("A11.00", "New"), ("A11.10", ""), ("A11.10", "a/b"),
+])
+def test_rename_refusals_exit_non_zero(isolatedHome, capsys, ref, title):
+    import json as jsonModule
+
+    _seededSystem(isolatedHome, capsys)
+
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, ["rename", ref, title]))
+    assert excInfo.value.code == 1
+    assert capsys.readouterr().err.startswith("error: ")
+
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, ["rename", ref, title, "--json"]))
+    assert excInfo.value.code == 1
+    assert jsonModule.loads(capsys.readouterr().out)["error"]["message"]
+
+
+def test_rename_hands_sync_to_the_background_unless_told_to_wait(connectedSystem, monkeypatch, capsys):
+    from aardvark_jd import background_sync
+
+    spawns, foregroundRuns = [], []
+    monkeypatch.setattr(
+        background_sync, "spawn_detached",
+        lambda pathToSettingsFile=None, log=None: spawns.append(1) or 4321,
+    )
+    monkeypatch.setattr(
+        background_sync, "run_mirrors",
+        lambda log, dbConn, settings, announce=None: (foregroundRuns.append(1) or [], False),
+    )
+    for command in (
+        ["add_area", "A", "Health", "d"], ["add_category", "A10", "Doctors", "d"],
+        ["add_id", "A11", "Cardiologist", "d"],
+    ):
+        cl_utils.main(docopt(doc, command))
+    spawns.clear()
+
+    cl_utils.main(docopt(doc, ["rename", "A11.10", "Heart clinic"]))
+    assert (len(spawns), len(foregroundRuns)) == (1, 0)
+
+    cl_utils.main(docopt(doc, ["rename", "A11.10", "Heart unit", "--wait"]))
+    assert (len(spawns), len(foregroundRuns)) == (1, 1)
+
+
+def test_an_item_a_sync_could_not_rename_is_reported_now_and_by_the_next_command(
+    connectedSystem, monkeypatch, capsys,
+):
+    import aardvark_jd.craft_sync as craftModule
+    from aardvark_jd import background_sync
+
+    class WarningEngine:
+        def __init__(self, **kwargs):
+            pass
+
+        def get(self):
+            return {"warnings": ["'old' was not renamed to 'new'\x1b[2J"]}
+
+    monkeypatch.setattr(craftModule, "craft_sync", WarningEngine)
+    monkeypatch.setattr(
+        background_sync, "spawn_detached", lambda pathToSettingsFile=None, log=None: 4321,
+    )
+    with pytest.raises(SystemExit) as excInfo:
+        cl_utils.main(docopt(doc, ["add_area", "A", "Health", "d", "--wait"]))
+    assert excInfo.value.code == 1
+    err = capsys.readouterr().err
+    assert "craft: 'old' was not renamed to 'new'" in err
+    # THE CONSOLE LOGGER MAY ADD COLOR CODES OF ITS OWN, SO LOOK FOR THE ONE IN THE WARNING
+    assert "\x1b[2J" not in err
+
+    cl_utils.main(docopt(doc, ["fd", "anything"]))
+    err = capsys.readouterr().err
+    assert "craft: 'old' was not renamed to 'new'" in err
+    assert "\x1b[2J" not in err
+    assert "last sync failed" not in err
+
+
+def test_an_explicit_sync_prints_the_items_it_could_not_rename(isolatedHome, monkeypatch, capsys):
+    class WarningSync:
+        def __init__(self, **kwargs):
+            pass
+
+        def get(self):
+            return {
+                "folders_created": 0, "link_rows_written": 0, "warnings": ["'old' was not renamed to 'new'"],
+            }
+
+    _seededSystem(isolatedHome, capsys)
+    monkeypatch.setattr(cl_utils, "gdrive_sync", WarningSync)
+    cl_utils.main(docopt(doc, ["gdrive_sync"]))
+    assert "gdrive: 'old' was not renamed to 'new'" in capsys.readouterr().err

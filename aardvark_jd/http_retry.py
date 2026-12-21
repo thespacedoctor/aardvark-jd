@@ -76,6 +76,21 @@ RUN_BACKOFF_BUDGET_SECONDS = 300
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _RATE_LIMIT_403_REASONS = frozenset({"userratelimitexceeded", "ratelimitexceeded"})
 
+# GOOGLE'S 403 REASONS FOR A REFUSAL THAT IS ABOUT ONE FILE. DO NOT CONFUSE
+# `insufficientFilePermissions` WITH `insufficientPermissions`, WHICH MEANS THE
+# WHOLE CONNECTION LACKS A PERMISSION.
+_ITEM_403_REASONS = frozenset({"insufficientfilepermissions", "forbidden", "appnotauthorizedtofile"})
+
+# THE `status` GOOGLE GIVES EVERY KIND OF 403, SO IT SAYS NOTHING ABOUT WHICH.
+_UNINFORMATIVE_REASONS = frozenset({"", "permission_denied"})
+
+# STATUSES THAT SAY "THIS ITEM", NOT "THIS ACCOUNT" OR "THIS SERVICE".
+_ITEM_ERROR_STATUS = frozenset({400, 404})
+
+# THE MOST OF AN ERROR MESSAGE A WARNING OR A DRIFT MARKER KEEPS. THE METHOD,
+# PATH AND STATUS COME FIRST, SO WHAT IS CUT IS THE TAIL OF THE RESPONSE BODY.
+_ERROR_TEXT_LIMIT = 300
+
 # INDIRECTION SO TESTS CAN RUN THE RETRY LOOP DETERMINISTICALLY.
 _sleep = time.sleep
 _jitter = random.random
@@ -161,6 +176,43 @@ def _is_rate_limited(response):
         response.status_code == 403
         and bool(_reason_strings(response) & _RATE_LIMIT_403_REASONS)
     )
+
+
+def is_item_403(response):
+    """
+    *is this a `403` that Google says is about one file?*
+
+    Every reason given has to be a known one. A limit, a missing
+    permission, an unknown reason and no readable reason at all each count
+    as a problem with the whole account.
+    """
+    reasons = _reason_strings(response) - _UNINFORMATIVE_REASONS
+    return response.status_code == 403 and bool(reasons) and reasons <= _ITEM_403_REASONS
+
+
+def is_item_error(error):
+    """
+    *did the API refuse one item, rather than fail for the whole account?*
+
+    Only such an error may become a warning about that item. An expired
+    token, a rate limit or an outage has to end the mirror's run, so that
+    `background_sync.classify_failure` can record what it was.
+
+    **Key Arguments:**
+
+    - ``error`` -- a client's API error, carrying the response's `statusCode`
+
+    **Return:**
+
+    - ``isItemError`` -- `True` for a `400` or a `404`
+    """
+    return error.statusCode in _ITEM_ERROR_STATUS
+
+
+def shorten(error):
+    """*an error's message on one line, cut to a length that is fit to store and print*"""
+    text = " ".join(str(error).split())
+    return text if len(text) <= _ERROR_TEXT_LIMIT else text[:_ERROR_TEXT_LIMIT] + "..."
 
 
 def _retry_after_seconds(response):

@@ -9,8 +9,20 @@ Author
 
 import os
 import re
+import unicodedata
 
 from aardvark_jd import codes, db
+
+# THE MOST CHARACTERS OF AN ITEM'S NAME THAT A WARNING SHOWS.
+_SHORT_NAME_LENGTH = 100
+
+# CONTROL CHARACTERS, INVISIBLE FORMATTING (E.G. TEXT-DIRECTION OVERRIDES),
+# LONE SURROGATES, AND LINE AND PARAGRAPH SEPARATORS.
+_UNPRINTABLE_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp")
+
+# THE ZERO-WIDTH NON-JOINER AND JOINER ARE `Cf`, BUT SOME SCRIPTS AND MANY
+# EMOJI (👩‍⚕️) ARE SPELLED WITH THEM.
+_ALLOWED_JOINERS = ("\u200c", "\u200d")
 
 MAX_DECADE_START = 90
 MAX_ITEM_NUMBER = 99
@@ -36,6 +48,30 @@ def slugify(title):
     - ``slug`` -- the lowercased, underscore-joined title
     """
     return _WHITESPACE_RE.sub("_", title.strip().lower())
+
+
+def is_unprintable(character):
+    """*is this a control, text-direction or other invisible character, apart from the joiners emoji need?*"""
+    return unicodedata.category(character) in _UNPRINTABLE_CATEGORIES and character not in _ALLOWED_JOINERS
+
+
+def printable_line(text):
+    """*text on one line, without the control and invisible characters that could garble a terminal*"""
+    kept = "".join(character for character in text if character.isspace() or not is_unprintable(character))
+    return " ".join(kept.split())
+
+
+def short_name(name):
+    """
+    *an item's name on one line, made safe to print and cut to a length that is fit for a warning*
+
+    For messages only: the result may no longer match the item. A name read
+    back from a mirror has no useful limit of its own, and can hold any
+    character. The start is kept, because that is where the Johnny Decimal
+    code is.
+    """
+    name = printable_line(name)
+    return name if len(name) <= _SHORT_NAME_LENGTH else name[:_SHORT_NAME_LENGTH] + "..."
 
 
 def display_name(folderName):
@@ -318,7 +354,7 @@ def create_reserved_system_ids(dbConn, domain, acNumber, containingFolderPath):
         db.insert_system_folder(dbConn, folderKey, folderName, folderPath)
 
 
-def move_folder_and_reindex(dbConn, oldFolderPath, newFolderPath, updateRows):
+def move_folder_and_reindex(dbConn, oldFolderPath, newFolderPath, updateRows, restoreRows=None):
     """
     *move a folder anywhere on disk and repoint the index at it, atomically*
 
@@ -341,6 +377,7 @@ def move_folder_and_reindex(dbConn, oldFolderPath, newFolderPath, updateRows):
     - ``oldFolderPath`` -- the folder's current absolute path
     - ``newFolderPath`` -- the folder's new absolute path, parent included
     - ``updateRows`` -- a callable taking `(newFolderName, newFolderPath)` that writes the target row(s), without committing
+    - ``restoreRows`` -- a callable taking no arguments that writes the target row(s) back if the move fails, without committing. Default `None`, which calls `updateRows` with the old name and path - enough only when those are all it changes.
 
     **Return:**
 
@@ -398,7 +435,10 @@ def move_folder_and_reindex(dbConn, oldFolderPath, newFolderPath, updateRows):
                 raise
             shutil.move(oldFolderPath, newFolderPath)
     except Exception:
-        updateRows(oldFolderName, oldFolderPath)
+        if restoreRows is not None:
+            restoreRows()
+        else:
+            updateRows(oldFolderName, oldFolderPath)
         db.rewrite_folder_path_prefix(dbConn, newFolderPath, oldFolderPath)
         dbConn.commit()
         raise

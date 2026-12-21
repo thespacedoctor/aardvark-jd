@@ -1,11 +1,11 @@
 #!/usr/bin/env python
 # encoding: utf-8
 """
-*Thin HTTP client for the Google Drive v3 API - folder listing, creation and moves*
+*Thin HTTP client for the Google Drive v3 API - folder listing, creation, renames and moves*
 
 Hand-rolled on `requests` rather than built on `google-api-python-client`,
 for the same reason `craft_client`, `todoist_client` and `dropbox_client`
-are: aardvark needs four endpoints, and the whole test suite mocks the
+are: aardvark needs a handful of endpoints, and the whole test suite mocks the
 network by monkeypatching `requests.Session.request`. Pulling in the
 official SDK would add a large transitive dependency tree and would not fit
 that pattern.
@@ -20,6 +20,7 @@ Author
 """
 
 import time
+from urllib.parse import quote
 
 import requests
 
@@ -37,8 +38,19 @@ _TOKEN_EXPIRY_MARGIN_SECONDS = 60
 
 
 class GDriveApiError(Exception):
-    """*raised when the Google Drive API returns a non-2xx response*"""
-    pass
+    """
+    *raised when the Google Drive API returns a non-2xx response*
+
+    `statusCode` is `None` for a failed token refresh. Google answers `400`
+    for a revoked token, and that must not read as a problem with one folder.
+    `isItemRefusal` is `True` only for a `403` that Google says is about one
+    file.
+    """
+
+    def __init__(self, message, statusCode=None, isItemRefusal=False):
+        super().__init__(message)
+        self.statusCode = statusCode
+        self.isItemRefusal = isItemRefusal
 
 
 class GDriveClient(object):
@@ -128,7 +140,8 @@ class GDriveClient(object):
         )
         if not response.ok:
             raise GDriveApiError(
-                f"google drive {method} {path} failed ({response.status_code}): {response.text}"
+                f"google drive {method} {path} failed ({response.status_code}): {response.text}",
+                statusCode=response.status_code, isItemRefusal=http_retry.is_item_403(response),
             )
         if not response.content:
             return {}
@@ -249,8 +262,7 @@ class GDriveClient(object):
         *move a folder to a different parent*
 
         Drive models parentage as a list, so a move is "add the new parent,
-        remove the old one" in a single `PATCH` - unlike Craft, whose API
-        offers no move at all.
+        remove the old one" in a single `PATCH`.
 
         **Key Arguments:**
 
@@ -272,6 +284,21 @@ class GDriveClient(object):
             },
         )
         return payload.get("id", folderId)
+
+    def rename_folder(self, folderId, name):
+        """
+        *rename a folder in place, keeping its id, parent and contents*
+
+        **Key Arguments:**
+
+        - ``folderId`` -- the folder to rename
+        - ``name`` -- the folder's new name
+        """
+        self._request(
+            "PATCH", f"/files/{quote(folderId, safe='')}",
+            params={"fields": "id,name", "supportsAllDrives": "true"},
+            json={"name": name},
+        )
 
     @staticmethod
     def folder_url(folderId):

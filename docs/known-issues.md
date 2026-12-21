@@ -42,8 +42,8 @@ within one manual sync. The junk documents are empty and reversible.
 **Status:** open. Pre-existing; noted during the same review.
 
 **What is wrong.** `CraftClient` builds its `CraftApiError` message from
-`response.text` verbatim. `background_sync` logs that message and persists it whole
-into `sync_drift.last_failure_reason` with no length cap and no control-character
+`response.text` verbatim. `background_sync` logs that message and persists its
+first 300 characters into `sync_drift.last_failure_reason` with no control-character
 stripping. A gateway that echoes the request could persist a `Bearer` token to
 disk. `cl_utils` prints some sync failures to stderr without the `_printable`
 sanitiser that `_report_sync_outcome` uses, so control characters in a remote body
@@ -105,3 +105,48 @@ Post-`--` tokens become `Argument`s before `extras()` runs, so this closes the
 (`cl_utils.py`) as-is - it is what holds the `-h` case shut - and do not add a
 non-`--json` Alfred call site of a free-text command. A comment on that function
 records the constraint.
+
+## A renamed ID's Todoist link to Craft is one sync behind
+
+**Status:** open. Raised while building `aardvark rename` (DY-2804).
+
+**What is wrong.** Craft cannot rename a folder, so a renamed ID gets a new Craft
+folder with a new link. Todoist syncs before Craft, so the project description
+written in that sync still links to the old Craft folder, which the Craft sync then
+deletes. The link is dead until the next sync. A new project has the same delay: its
+description gains a Craft link only on the second sync.
+
+**Why it was left.** The order `gdrive -> todoist -> craft` is fixed, because the
+Craft link row needs the Todoist link.
+
+**What a fix needs.** A second pass over the Todoist descriptions when a Craft sync
+has changed an ID's folder.
+
+## A killed Craft sync can leave an empty folder that blocks a rename
+
+**Status:** open. Raised during the review of `aardvark rename` (DY-2804).
+
+**What is wrong.** To rename an ID in Craft, the sync creates a folder with the new
+name and then records it in `craft_links`. If the process stops between those two
+steps, the new folder exists but nothing records that aardvark made it. The next sync
+sees a name that is already taken. It leaves both folders as they are and prints a
+warning, on every sync, until you act. No content is lost: everything is still in the
+old folder.
+
+**Why it was left.** Aardvark cannot tell its own empty folder from one that you made.
+A name that is already taken must leave both items untouched, so the sync does not
+adopt the folder.
+
+**What to do.** Open the folder with the new name in Craft. If it is empty, delete it
+by hand and run `aardvark craft_sync`.
+
+**What a fix needs.** A record of the intended rename, written before the folder is
+created, so that the next sync can recognize the folder as its own.
+
+## A refused Todoist description update ends the whole Todoist sync
+
+**Status:** open. Raised during the review of `aardvark rename` (DY-2804). If Todoist answers `403` to a description update that does not follow a refused rename, the sync stops there and the projects after it are not synced.
+
+## Drive quota and disabled-API errors are labeled `auth`
+
+**Status:** open. Raised during the review of `aardvark rename` (DY-2804). `background_sync.classify_failure` reads a `403` in a message as `auth`, so a used-up daily quota or a Drive API that is turned off is also recorded as `auth`, although connecting again does not help.

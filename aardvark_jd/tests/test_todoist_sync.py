@@ -1,5 +1,6 @@
 import logging
 import os
+import sys
 
 import pytest
 import yaml
@@ -11,10 +12,20 @@ from aardvark_jd.add_category import add_category
 from aardvark_jd.add_id import add_id
 from aardvark_jd.initialiser import initialiser
 from aardvark_jd.add_project import add_project
+from aardvark_jd.rename import rename
+from aardvark_jd.set_emoji import set_emoji
+from aardvark_jd.todoist_client import TodoistApiError
 from aardvark_jd.todoist_sync import todoist_sync
 
 log = logging.getLogger("test_todoist_sync")
 log.addHandler(logging.NullHandler())
+
+
+@pytest.fixture(autouse=True)
+def _pin_darwin_platform(monkeypatch):
+    # A PROJECT'S DESCRIPTION HOLDS A HOOKMARK LINK, WHICH IS MACOS-ONLY. ELSEWHERE THE
+    # DESCRIPTION IS EMPTY AND NEVER WRITTEN, SO PIN THE PLATFORM.
+    monkeypatch.setattr(sys, "platform", "darwin")
 
 
 class FakeTodoistClient(object):
@@ -25,6 +36,9 @@ class FakeTodoistClient(object):
         self._counter = 0
         self.projects = []  # (id, name, parentId)
         self.descriptionsSet = []  # (projectId, description)
+        self.renames = []  # (projectId, name)
+        self.renameError = None
+        self.describeError = None
 
     def _next_id(self):
         self._counter += 1
@@ -41,7 +55,17 @@ class FakeTodoistClient(object):
         return projectId
 
     def update_project_description(self, projectId, description):
+        if self.describeError:
+            raise self.describeError
         self.descriptionsSet.append((projectId, description))
+
+    def rename_project(self, projectId, name):
+        if self.renameError:
+            raise self.renameError
+        self.renames.append((projectId, name))
+        self.projects = [
+            (pid, name if pid == projectId else oldName, parent) for pid, oldName, parent in self.projects
+        ]
 
     @staticmethod
     def project_url(projectId):
@@ -173,3 +197,286 @@ def test_todoist_sync_adopts_projects_already_in_the_account(dbConn, todoistSett
 
     assert summary["projects_created"] == 0
     assert fakeClient.projects == projectsAfterFirst
+
+
+# ---------------------------------------------------------------------- #
+# renaming in place
+# ---------------------------------------------------------------------- #
+
+@pytest.fixture
+def syncedProject(dbConn, todoistSettings, fakeClient):
+    """*an area, a category and a project ID, all mirrored once; returns the project ID's Todoist id*"""
+    add_area(log=log, dbConn=dbConn, domain="areas", title="Health", description="d").get()
+    add_category(log=log, dbConn=dbConn, domain="areas", areaRef="A10", title="Doctors", description="d").get()
+    add_area(log=log, dbConn=dbConn, domain="projects", title="Launches", description="d").get()
+    add_category(log=log, dbConn=dbConn, domain="projects", areaRef="P10", title="Website", description="d").get()
+    add_project(log=log, dbConn=dbConn, categoryRef="P11", projectTitle="Relaunch", templateName="blank").get()
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+    return _linked_project(dbConn)
+
+
+def _linked_project(dbConn):
+    idRow = db.get_id(dbConn, "projects", 11, 10)
+    return db.get_todoist_link(dbConn, "id", str(idRow["id_id"]))["todoist_project_id"]
+
+
+def _rename_relaunch(dbConn):
+    rename(log=log, dbConn=dbConn, ref="P11.10", title="Second launch", interactive=False).get()
+
+
+def _by_id(fakeClient):
+    return {pid: (name, parent) for pid, name, parent in fakeClient.projects}
+
+
+def test_a_renamed_project_keeps_its_todoist_project(dbConn, todoistSettings, fakeClient, syncedProject):
+    before = _by_id(fakeClient)
+
+    _rename_relaunch(dbConn)
+    summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    after = _by_id(fakeClient)
+    assert set(after) == set(before)
+    assert after[syncedProject] == ("P11.10 second launch", before[syncedProject][1])
+    assert _linked_project(dbConn) == syncedProject
+    assert summary["projects_created"] == 0
+    assert summary["warnings"] == []
+
+
+@pytest.mark.parametrize("ref,newName", [
+    ("A10", "A10-19 health🎯"), ("A11", "A11 doctors🎯"),
+    ("root.areas", "03 AREAS🎯"), ("root.projects", "02 PROJECTS🎯"),
+])
+def test_set_emoji_then_sync_does_not_duplicate_todoist_projects(
+    dbConn, todoistSettings, fakeClient, syncedProject, ref, newName,
+):
+    """*regression: matching by name alone made a second project and stranded the first one's tasks*"""
+    before = _by_id(fakeClient)
+
+    set_emoji(log=log, dbConn=dbConn, ref=ref, newEmoji="🎯").get()
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    after = _by_id(fakeClient)
+    assert set(after) == set(before)
+    assert [after[pid][0] for pid in before if after[pid] != before[pid]] == [newName]
+
+
+def test_a_deleted_todoist_project_is_recreated_under_the_new_name(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    fakeClient.projects = [project for project in fakeClient.projects if project[0] != syncedProject]
+
+    _rename_relaunch(dbConn)
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _linked_project(dbConn) != syncedProject
+    assert _by_id(fakeClient)[_linked_project(dbConn)][0] == "P11.10 second launch"
+
+
+def test_a_todoist_project_moved_elsewhere_is_left_alone(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    fakeClient.projects = [
+        (pid, name, None if pid == syncedProject else parent) for pid, name, parent in fakeClient.projects
+    ]
+
+    _rename_relaunch(dbConn)
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _by_id(fakeClient)[syncedProject] == ("P11.10 relaunch", None)
+    assert _by_id(fakeClient)[_linked_project(dbConn)][0] == "P11.10 second launch"
+
+
+def test_a_name_already_taken_in_todoist_leaves_both_projects_and_warns(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    fakeClient.create_project("P11.10 second launch", parentId=_by_id(fakeClient)[syncedProject][1])
+    _rename_relaunch(dbConn)
+    before = _by_id(fakeClient)
+
+    summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _by_id(fakeClient) == before
+    assert _linked_project(dbConn) == syncedProject
+    assert len(summary["warnings"]) == 1
+    assert "P11.10 second launch" in summary["warnings"][0]
+
+
+def test_a_refused_todoist_rename_keeps_the_link_and_warns(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    before = _by_id(fakeClient)
+    fakeClient.renameError = TodoistApiError("todoist API POST failed (400): " + "x" * 5000, statusCode=400)
+
+    _rename_relaunch(dbConn)
+    summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _by_id(fakeClient) == before
+    assert _linked_project(dbConn) == syncedProject
+    assert "400" in summary["warnings"][0]
+    assert len(summary["warnings"][0]) < 500
+
+
+def test_a_changed_system_name_renames_the_root_todoist_project(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    before = _by_id(fakeClient)
+    todoistSettings["system"]["name"] = "Renamed"
+
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    after = _by_id(fakeClient)
+    assert set(after) == set(before)
+    assert [(before[pid][0], after[pid][0]) for pid in before if after[pid] != before[pid]] == [("Test", "Renamed")]
+
+
+@pytest.mark.parametrize("statusCode", [401, 429, 500, 503])
+def test_an_account_wide_todoist_error_during_a_rename_ends_the_sync(
+    dbConn, todoistSettings, fakeClient, syncedProject, statusCode,
+):
+    """*a dead token or an outage is not something wrong with one project*"""
+    fakeClient.renameError = TodoistApiError(f"todoist API POST failed ({statusCode})", statusCode=statusCode)
+    _rename_relaunch(dbConn)
+
+    with pytest.raises(TodoistApiError):
+        todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _linked_project(dbConn) == syncedProject
+
+
+def test_a_project_renamed_after_a_failed_first_sync_is_not_duplicated(dbConn, todoistSettings, fakeClient):
+    """*the link has to be stored before the description update that can fail*"""
+    add_area(log=log, dbConn=dbConn, domain="projects", title="Launches", description="d").get()
+    add_category(log=log, dbConn=dbConn, domain="projects", areaRef="P10", title="Website", description="d").get()
+    add_project(log=log, dbConn=dbConn, categoryRef="P11", projectTitle="Relaunch", templateName="blank").get()
+    fakeClient.describeError = TodoistApiError("todoist API POST failed (503)", statusCode=503)
+    with pytest.raises(TodoistApiError):
+        todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+    projectId = _linked_project(dbConn)
+
+    fakeClient.describeError = None
+    _rename_relaunch(dbConn)
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert [(pid, name) for pid, name, _p in fakeClient.projects if name.startswith("P11.10")] == [
+        (projectId, "P11.10 second launch"),
+    ]
+    assert projectId in [pid for pid, _description in fakeClient.descriptionsSet]
+
+
+def test_a_recreated_project_gets_its_description_even_if_the_text_is_unchanged(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    """*the old project's stored description must not read as already written to the new one*"""
+    fakeClient.projects = [project for project in fakeClient.projects if project[0] != syncedProject]
+
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    newId = _linked_project(dbConn)
+    assert newId != syncedProject
+    assert newId in [pid for pid, _description in fakeClient.descriptionsSet]
+
+
+def test_a_project_linked_to_another_id_is_not_adopted_by_name(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    """*otherwise the two IDs share one project, and rename it back and forth on every sync*"""
+    # THE SECOND ID IS IN ANOTHER CATEGORY: TODOIST HOLDS ALL PROJECT IDS IN ONE FLAT LIST
+    add_category(log=log, dbConn=dbConn, domain="projects", areaRef="P10", title="Shop", description="d").get()
+    add_project(log=log, dbConn=dbConn, categoryRef="P12", projectTitle="Till", templateName="blank").get()
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+    tillKey = str(db.get_id(dbConn, "projects", 12, 10)["id_id"])
+    tillId = db.get_todoist_link(dbConn, "id", tillKey)["todoist_project_id"]
+    # BY HAND: THE FIRST PROJECT IS DELETED, AND THE SECOND IS GIVEN ITS NAME
+    fakeClient.projects = [
+        (pid, "P11.10 relaunch" if pid == tillId else name, parent)
+        for pid, name, parent in fakeClient.projects if pid != syncedProject
+    ]
+
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _linked_project(dbConn) != tillId
+    assert _by_id(fakeClient)[_linked_project(dbConn)][0] == "P11.10 relaunch"
+    assert _by_id(fakeClient)[tillId][0] == "P12.10 till"
+    settled = _by_id(fakeClient)
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+    assert _by_id(fakeClient) == settled
+
+
+def test_a_link_left_by_a_removed_entity_does_not_block_adoption(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    idKey = str(db.get_id(dbConn, "projects", 11, 10)["id_id"])
+    db.delete_entity_links(dbConn, "id", idKey)
+    db.upsert_todoist_link(dbConn, "id", "9999", todoistProjectId=syncedProject)
+
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _linked_project(dbConn) == syncedProject
+
+
+@pytest.mark.parametrize("flag", ["is_archived", "is_deleted"])
+def test_an_archived_or_deleted_todoist_project_is_not_reused(
+    dbConn, todoistSettings, fakeClient, syncedProject, flag, monkeypatch,
+):
+    realList = fakeClient.list_projects
+    monkeypatch.setattr(
+        fakeClient, "list_projects",
+        lambda: [dict(project, **{flag: project["id"] == syncedProject}) for project in realList()],
+    )
+
+    todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert _linked_project(dbConn) != syncedProject
+
+
+def test_a_read_only_todoist_project_does_not_stop_the_projects_after_it(
+    dbConn, todoistSettings, fakeClient, syncedProject, monkeypatch,
+):
+    add_project(log=log, dbConn=dbConn, categoryRef="P11", projectTitle="Second", templateName="blank").get()
+    realDescribe = fakeClient.update_project_description
+
+    def read_only(projectId, description):
+        if projectId == syncedProject:
+            raise TodoistApiError("todoist API POST failed (403): forbidden", statusCode=403)
+        realDescribe(projectId, description)
+
+    monkeypatch.setattr(fakeClient, "update_project_description", read_only)
+    fakeClient.renameError = TodoistApiError("todoist API POST failed (403): forbidden", statusCode=403)
+    _rename_relaunch(dbConn)
+
+    summary = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()
+
+    assert len(summary["warnings"]) == 1
+    warning = summary["warnings"][0]
+    assert "P11.10 relaunch" in warning
+    assert "its description was not updated" in warning
+    assert "you cannot edit this project" in warning
+    assert "aardvark connect_todoist" in warning
+    assert "try again" not in warning
+    assert _linked_project(dbConn) == syncedProject
+    secondKey = str(db.get_id(dbConn, "projects", 11, 11)["id_id"])
+    secondId = db.get_todoist_link(dbConn, "id", secondKey)["todoist_project_id"]
+    assert secondId in [pid for pid, _description in fakeClient.descriptionsSet]
+
+    # ONCE THE PROJECT CAN BE EDITED AGAIN, ITS NAME AND DESCRIPTION BOTH CATCH UP
+    fakeClient.renameError = None
+    monkeypatch.setattr(fakeClient, "update_project_description", realDescribe)
+    fakeClient.descriptionsSet.clear()
+    assert todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()["warnings"] == []
+    assert _by_id(fakeClient)[syncedProject][0] == "P11.10 second launch"
+    assert [pid for pid, _description in fakeClient.descriptionsSet] == [syncedProject]
+
+
+def test_a_todoist_warning_stays_short_when_the_name_is_very_long(
+    dbConn, todoistSettings, fakeClient, syncedProject,
+):
+    fakeClient.renameError = TodoistApiError("failed (400): " + "y" * 5000, statusCode=400)
+    fakeClient.projects = [
+        (pid, "P11.10 " + "x" * 5000 if pid == syncedProject else name, parent)
+        for pid, name, parent in fakeClient.projects
+    ]
+
+    warning = todoist_sync(log=log, dbConn=dbConn, settings=todoistSettings).get()["warnings"][0]
+
+    assert len(warning) < 800
+    assert "run `aardvark craft_sync` to try again" in warning

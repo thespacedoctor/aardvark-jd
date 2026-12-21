@@ -3,7 +3,7 @@ import logging
 import pytest
 import requests
 
-from aardvark_jd import http_retry
+from aardvark_jd import background_sync, http_retry
 from aardvark_jd.gdrive_client import GDriveApiError, GDriveClient
 
 log = logging.getLogger("test_gdrive_client")
@@ -219,6 +219,24 @@ def test_move_folder_adds_and_removes_parents(client, monkeypatch):
     assert captured["params"]["removeParents"] == "old-1"
 
 
+def test_rename_folder_patches_only_the_name(client, monkeypatch):
+    _mock_token(monkeypatch)
+    captured = {}
+
+    def fakeRequest(self, method, url, **kwargs):
+        captured.update(method=method, url=url, json=kwargs.get("json"), params=kwargs.get("params"))
+        return FakeResponse(json_body={"id": "f1", "name": "new"})
+
+    monkeypatch.setattr(requests.Session, "request", fakeRequest)
+    client.rename_folder("f1/../x?y", "new")
+
+    assert captured["method"] == "PATCH"
+    assert captured["url"].endswith("/files/f1%2F..%2Fx%3Fy")
+    assert captured["json"] == {"name": "new"}
+    assert "addParents" not in captured["params"]
+    assert "removeParents" not in captured["params"]
+
+
 def test_a_failed_request_raises(client, monkeypatch):
     _mock_token(monkeypatch)
     monkeypatch.setattr(
@@ -257,3 +275,52 @@ def test_a_rate_limit_403_is_retried_but_a_permission_403_is_not(client, monkeyp
 
 def test_folder_url_is_built_from_the_id():
     assert GDriveClient.folder_url("abc") == "https://drive.google.com/drive/folders/abc"
+
+
+def _forbidden(*reasons, status="PERMISSION_DENIED"):
+    return {"error": {"status": status, "errors": [{"reason": reason} for reason in reasons]}}
+
+
+@pytest.mark.parametrize("body,isItemRefusal", [
+    (_forbidden("insufficientFilePermissions"), True),
+    (_forbidden("forbidden"), True),
+    (_forbidden("appNotAuthorizedToFile"), True),
+    (_forbidden("userRateLimitExceeded"), False),
+    (_forbidden("dailyLimitExceeded"), False),
+    (_forbidden("insufficientPermissions"), False),
+    (_forbidden("accessNotConfigured"), False),
+    (_forbidden("domainPolicy"), False),
+    (_forbidden("aReasonGoogleAddsLater"), False),
+    (_forbidden("forbidden", "insufficientPermissions"), False),
+    (_forbidden("forbidden", status="RESOURCE_EXHAUSTED"), False),
+    (_forbidden(), False),
+    ({}, False),
+    (["not a dict"], False),
+])
+def test_a_403_is_about_one_folder_only_when_google_says_so(client, monkeypatch, body, isItemRefusal):
+    _mock_token(monkeypatch)
+    monkeypatch.setattr(
+        requests.Session, "request",
+        lambda self, method, url, **kwargs: FakeResponse(
+            status_code=403, json_body=body, text="denied",
+        ),
+    )
+    with pytest.raises(GDriveApiError) as raised:
+        client.rename_folder("folder-1", "new")
+    assert raised.value.statusCode == 403
+    assert raised.value.isItemRefusal is isItemRefusal
+
+
+def test_a_missing_drive_permission_is_classified_auth():
+    error = GDriveApiError("google drive PATCH /files/1 failed (403): insufficientPermissions", statusCode=403)
+    assert background_sync.classify_failure(error) == "auth"
+
+
+def test_a_failed_token_refresh_carries_no_status_code(client, monkeypatch):
+    """*a revoked token answers 400, which must not read as a problem with the one folder being renamed*"""
+    monkeypatch.setattr(
+        requests.Session, "post", lambda self, url, **kwargs: FakeResponse(status_code=400, text="invalid_grant"),
+    )
+    with pytest.raises(GDriveApiError) as raised:
+        client.rename_folder("folder-1", "new")
+    assert raised.value.statusCode is None

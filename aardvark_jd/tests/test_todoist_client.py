@@ -96,6 +96,21 @@ def test_update_project_description_posts_to_the_project(monkeypatch):
     assert captured["json"] == {"description": "[Craft](url)"}
 
 
+def test_rename_project_posts_only_the_name(monkeypatch):
+    captured = {}
+
+    def fakeRequest(self, method, url, **kwargs):
+        captured.update(method=method, url=url, json=kwargs.get("json"))
+        return FakeResponse(json_body={"id": "proj-1", "name": "new"})
+
+    monkeypatch.setattr(requests.Session, "request", fakeRequest)
+    TodoistClient(apiToken="tok").rename_project("proj/1?x", "new")
+
+    assert captured["method"] == "POST"
+    assert captured["url"].endswith("/projects/proj%2F1%3Fx")
+    assert captured["json"] == {"name": "new"}
+
+
 def test_project_url_and_app_url():
     assert TodoistClient.project_url("proj-1") == "https://app.todoist.com/app/project/proj-1"
     assert TodoistClient.project_app_url("proj-1") == "todoist://project?id=proj-1"
@@ -130,3 +145,12 @@ def test_a_rate_limited_request_is_retried_then_succeeds(monkeypatch):
 def test_authorization_header_carries_the_api_token():
     client = TodoistClient(apiToken="secret-token")
     assert client._session.headers["Authorization"] == "Bearer secret-token"
+
+
+def test_an_api_error_carries_its_status_code(monkeypatch):
+    monkeypatch.setattr(
+        requests.Session, "request", lambda self, method, url, **kwargs: FakeResponse(status_code=404, text="gone"),
+    )
+    with pytest.raises(TodoistApiError) as raised:
+        TodoistClient(apiToken="fake-token").rename_project("1", "new")
+    assert raised.value.statusCode == 404

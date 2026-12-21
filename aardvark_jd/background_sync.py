@@ -50,7 +50,7 @@ import time
 
 import requests
 
-from aardvark_jd import db, http_retry
+from aardvark_jd import db, folders, http_retry
 from aardvark_jd.craft_client import CraftApiError
 
 # A PID MUST FIT A C `int` OR `os.kill` RAISES `OverflowError` RATHER THAN
@@ -70,8 +70,39 @@ STALE_LOCK_CUTOFF_SECONDS = (
 )
 
 
+# THE DRIFT MARKER'S REASON CLASS FOR A MIRROR THAT SYNCED BUT DID NOT FINISH
+# RENAMING SOMETHING. WHAT TO DO ABOUT IT VARIES - A TAKEN NAME NEEDS THE USER,
+# AN UNFINISHED CRAFT MOVE ONLY NEEDS ANOTHER SYNC - SO EACH WARNING SAYS SO
+# ITSELF, AND NO READER OF THIS CLASS SHOULD ADD ADVICE OF ITS OWN.
+NOT_RENAMED = "not-renamed"
+
+
 class SyncBusy(Exception):
     """*raised when another sync already holds the lock; the caller sets the pending flag instead*"""
+
+
+def summary_warnings(summary):
+    """
+    *the warnings a mirror's sync finished with*
+
+    **Key Arguments:**
+
+    - ``summary`` -- whatever the sync engine's `.get()` returned
+
+    **Return:**
+
+    - ``warnings`` -- a list of one-line messages that are safe to print, empty if the summary carries none
+    """
+    if not isinstance(summary, dict):
+        return []
+    return [folders.printable_line(str(warning)) for warning in summary.get("warnings") or []]
+
+
+def _drift_reason(warnings):
+    """*one short reason for a drift marker: how many items are affected, and the first one's message*"""
+    if len(warnings) == 1:
+        return warnings[0]
+    return f"{len(warnings)} items were not fully renamed; first: {warnings[0]}"
 
 
 def classify_failure(error):
@@ -479,7 +510,7 @@ def run_mirrors(log, dbConn, settings, announce=None):
 
     **Return:**
 
-    - ``failures`` -- a list of `(mirror, reason, failureClass)`, empty if every enabled mirror succeeded
+    - ``failures`` -- a list of `(mirror, reason, failureClass)`, empty if every enabled mirror succeeded. A mirror that finished with warnings is listed with the class `NOT_RENAMED`.
     - ``abandoned`` -- `True` if any mirror exhausted its backoff budget, so the run must not loop
     """
     from aardvark_jd.craft_sync import craft_sync
@@ -507,7 +538,7 @@ def run_mirrors(log, dbConn, settings, announce=None):
         if not (settings.get(settingsKey) or {}).get("enabled"):
             continue
         try:
-            engine(
+            summary = engine(
                 log=log, dbConn=dbConn, settings=settings, budget=budget, announce=announce,
             ).get()
         except Exception as error:  # noqa: BLE001 - one mirror's failure must not stop the others
@@ -518,10 +549,19 @@ def run_mirrors(log, dbConn, settings, announce=None):
             if isinstance(error, http_retry.BackoffBudgetExhausted):
                 abandoned = True
             log.warning("%s sync failed (%s): %s", mirror, failureClass, error)
-            db.record_sync_failure(dbConn, mirror, str(error), failureClass)
-            failures.append((mirror, str(error), failureClass))
+            reason = http_retry.shorten(error)
+            db.record_sync_failure(dbConn, mirror, reason, failureClass)
+            failures.append((mirror, reason, failureClass))
         else:
-            db.record_sync_success(dbConn, mirror)
+            warnings = summary_warnings(summary)
+            if not warnings:
+                db.record_sync_success(dbConn, mirror)
+                continue
+            # THE LOG NAMES EVERY ITEM. THE MARKER IS PRINTED BY EACH LATER COMMAND.
+            log.warning("%s synced with warnings: %s", mirror, "; ".join(warnings))
+            reason = _drift_reason(warnings)
+            db.record_sync_failure(dbConn, mirror, reason, NOT_RENAMED)
+            failures.append((mirror, reason, NOT_RENAMED))
 
     return failures, abandoned
 
