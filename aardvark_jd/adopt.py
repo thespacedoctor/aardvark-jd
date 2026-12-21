@@ -18,6 +18,12 @@ import os
 import sys
 from typing import Any, NamedTuple
 
+try:
+    import readline
+except ImportError:
+    # NOT EVERY PYTHON IS BUILT WITH IT. THE PROMPT THEN SHOWS THE TITLE IN BRACKETS.
+    readline = None
+
 from aardvark_jd import codes, db, folders, hand_renames, refs
 from aardvark_jd.rename import rename
 
@@ -40,7 +46,7 @@ class not_adopted(ValueError):
     **Key Arguments:**
 
     - ``code`` -- the ID's code, or the parent's
-    - ``kind`` -- `code_changed`, `duplicate`, `missing`, `parent_missing`, `invalid_title`, `name_taken`, `skipped` or `not_renamed`
+    - ``kind`` -- `code_changed`, `duplicate`, `link`, `missing`, `parent_missing`, `invalid_title`, `name_taken`, `skipped` or `not_renamed`
     - ``message`` -- what is wrong and what to do about it
     - ``folderNames`` -- the folders on disk that the message is about. Default *()*.
     """
@@ -85,6 +91,7 @@ class adopt(object):
         self.ref = ref
         self.interactive = sys.stdin.isatty() if interactive is None else interactive
         self.found = None
+        self.namesInPlace = {}
 
     def get(self):
         """
@@ -113,6 +120,7 @@ class adopt(object):
                 for idRow in db.list_ids(self.dbConn, domain, category["category_id"])
             ]
         self.found = hand_renames.survey(self.dbConn)
+        self.namesInPlace = self._names_in_place()
 
         titled, notAdopted = self._attempt_each(idRows, self._settle)
         adopted, refused = self._attempt_each(titled, lambda pair: self._apply(*pair))
@@ -168,7 +176,7 @@ class adopt(object):
 
         **Raises:**
 
-        - ``not_adopted`` -- if there is no such folder, more than one, or one that seems to belong to another ID
+        - ``not_adopted`` -- if there is no such folder, more than one, a link, or one that seems to belong to another ID
         """
         code = _code_of(idRow)
         matches = self._folders_with_code(idRow)
@@ -182,35 +190,82 @@ class adopt(object):
         if not matches:
             raise self._explain_no_match(idRow)
 
-        slug = folders.slugify(hand_renames.title_in(matches[0]))
-        if slug != _slug_of(idRow):
-            for otherRow in self.found.missingIds.values():
-                if _parent_path(otherRow) == _parent_path(idRow) and _slug_of(otherRow) == slug:
-                    raise not_adopted(
-                        code, "code_changed",
-                        f"the folder {_quoted(matches)} has the title of {_code_of(otherRow)} "
-                        f"'{folders.short_name(otherRow['title'])}', whose own folder is missing - "
-                        "give each folder the code of its own ID, then run `aardvark adopt`",
-                        matches,
-                    )
+        if os.path.islink(f"{_parent_path(idRow)}/{matches[0]}"):
+            raise not_adopted(
+                code, "link",
+                f"{_quoted(matches)} is a link, and `adopt` renames real folders only - "
+                f"put the folder itself there, then run `aardvark adopt {code}`",
+                matches,
+            )
+        self._check_owner(idRow, matches[0])
         return _Candidate(code, idRow, matches[0])
+
+    def _check_owner(self, idRow, folderName):
+        """
+        *refuse a folder that carries a missing ID's code but may be the folder of another missing ID*
+
+        A new title alone does not say which ID a folder belongs to. If a
+        missing ID beside this one has no folder with its own code, the user
+        may have typed the wrong code on that ID's folder. A scan does not
+        guess. With a ref, the user has named the ID, and a neighbor that
+        was deleted for good must not block it.
+
+        **Key Arguments:**
+
+        - ``idRow`` -- the missing ID's `ids` row
+        - ``folderName`` -- the one folder that carries its code
+
+        **Raises:**
+
+        - ``not_adopted`` -- if the folder may be another ID's
+        """
+        code = _code_of(idRow)
+        slug = _comparable_slug(hand_renames.title_in(folderName))
+        if slug == _slug_of(idRow):
+            return
+        otherRows = [
+            otherRow for otherRow in self.found.missingIds.values()
+            if otherRow["id_id"] != idRow["id_id"] and _parent_path(otherRow) == _parent_path(idRow)
+        ]
+        for otherRow in otherRows:
+            if _slug_of(otherRow) == slug:
+                raise not_adopted(
+                    code, "code_changed",
+                    f"the folder {_quoted([folderName])} has the title of {_code_of(otherRow)} "
+                    f"'{folders.short_name(otherRow['title'])}', whose own folder is missing - "
+                    "give each folder the code of its own ID, then run `aardvark adopt`",
+                    [folderName],
+                )
+        lostRow = next((otherRow for otherRow in otherRows if not self._folders_with_code(otherRow)), None)
+        if lostRow is not None and not self.ref:
+            raise not_adopted(
+                code, "code_changed",
+                f"the folder {_quoted([folderName])} has a new title, and no folder has the code of "
+                f"{_code_of(lostRow)} '{folders.short_name(lostRow['title'])}', so it may be that ID's folder "
+                f"with the wrong code - if it does belong to {code}, run `aardvark adopt {code}`",
+                [folderName],
+            )
+
+    def _names_in_place(self):
+        """*`{parent folder path: names}` of every recorded folder that a sync would not leave alone*"""
+        namesInPlace = {}
+        for entityType, entityKey, folderPath in self.found.recordedPaths:
+            if (entityType, entityKey) not in self.found.leftAlone:
+                parentPath, name = os.path.split(folderPath.rstrip("/"))
+                namesInPlace.setdefault(parentPath, set()).add(hand_renames.nfc(name))
+        return namesInPlace
 
     def _explain_no_match(self, idRow):
         """*the `not_adopted` for an ID whose code is on no folder: a changed code if one has its title, else a missing folder*"""
         code = _code_of(idRow)
-        recordedNames = {
-            hand_renames.nfc(os.path.basename(folderPath.rstrip("/")))
-            for entityType, entityKey, folderPath in db.entity_rows_for_path_prefix(self.dbConn)
-            if os.path.dirname(folderPath.rstrip("/")) == _parent_path(idRow)
-            and (entityType, entityKey) not in self.found.leftAlone
-        }
+        recordedNames = self.namesInPlace.get(_parent_path(idRow), set())
         unknownNames = sorted(
             name for name in self._sibling_names(idRow)
             if hand_renames.nfc(name) not in recordedNames and not name.startswith(".")
         )
         lookalikes = [
             name for name in unknownNames
-            if folders.slugify(hand_renames.title_in(name)) == _slug_of(idRow)
+            if _comparable_slug(hand_renames.title_in(name)) == _slug_of(idRow)
         ]
         restore = f"put the code {code} back at the start of its name, then run `aardvark adopt {code}`"
         if lookalikes:
@@ -256,8 +311,8 @@ class adopt(object):
         """
         idRow = candidate.idRow
         title = hand_renames.title_in(candidate.folderName)
-        if folders.slugify(title) == _slug_of(idRow):
-            title = idRow["title"]
+        storedTitle = idRow["title"] if _comparable_slug(title) == _slug_of(idRow) else None
+        title = storedTitle or title
 
         while True:
             chosenTitle = title
@@ -268,11 +323,15 @@ class adopt(object):
                     raise not_adopted(
                         candidate.code, "skipped", "no title was given", [candidate.folderName],
                     ) from None
+                # THE PROMPT SHOWS A CLEANED TITLE, SO ACCEPTING IT MUST NOT CHANGE THE STORED ONE
+                if storedTitle and chosenTitle == folders.printable_line(storedTitle):
+                    chosenTitle = storedTitle
             try:
                 rename.validate_title(idRow["domain"], idRow, chosenTitle)
             except ValueError as error:
                 if self.interactive:
                     print(f"error: {error}", file=sys.stderr)
+                    title, storedTitle = chosenTitle, None
                     continue
                 raise not_adopted(
                     candidate.code, "invalid_title",
@@ -289,7 +348,13 @@ class adopt(object):
         The index is written first. If the process stops before the folder
         is renamed, the recorded folder is missing again, and the folder on
         disk still has the title as the user typed it. So `adopt` can be
-        run again.
+        run again. A title that was edited at the prompt is lost then,
+        because only the index had it, and the next run suggests the one in
+        the folder name.
+
+        The cached Dropbox links of the old path go in the same
+        transaction. If the rename fails, they are not put back: the next
+        sync makes them again.
 
         **Key Arguments:**
 
@@ -317,6 +382,8 @@ class adopt(object):
         def point_index_at_new_name(_name=None, _path=None):
             db.update_id_name(self.dbConn, idRow["id_id"], newName, newPath, title=title)
             db.rewrite_folder_path_prefix(self.dbConn, recordedPath, newPath)
+            if newPath != recordedPath:
+                db.delete_dropbox_links_with_prefix(self.dbConn, recordedPath)
 
         def restore_index():
             db.update_id_name(
@@ -335,11 +402,11 @@ class adopt(object):
         except (OSError, ValueError) as error:
             raise not_adopted(
                 candidate.code, "not_renamed",
-                f"could not rename its folder {_quoted([candidate.folderName])}: {error}", [candidate.folderName],
+                f"could not rename its folder {_quoted([candidate.folderName])}: "
+                f"{folders.printable_line(str(error))}",
+                [candidate.folderName],
             ) from error
 
-        if newPath != recordedPath:
-            db.delete_dropbox_links_with_prefix(self.dbConn, recordedPath)
         self.dbConn.commit()
         return adopted_id(candidate.code, str(idRow["id_id"]), newPath)
 
@@ -393,16 +460,14 @@ def _edit_title(code, title):
 
     **Return:**
 
-    - ``title`` -- the reply, or the suggested title if the reply is empty
+    - ``title`` -- the reply, or the suggested title if the reply is empty. The suggestion is on one line, without control characters.
     """
-    prompt = f"Title for {code} (press Enter to accept): "
-    try:
-        import readline
-    except ImportError:
+    title = folders.printable_line(title)
+    if readline is None:
         return input(f"Title for {code} [{title}]: ").strip() or title
     readline.set_startup_hook(lambda: readline.insert_text(title))
     try:
-        return input(prompt).strip() or title
+        return input(f"Title for {code} (press Enter to accept): ").strip() or title
     finally:
         readline.set_startup_hook(None)
 
@@ -424,8 +489,19 @@ def _code_of(idRow):
 
 
 def _slug_of(idRow):
-    """*an `ids` row's title in the form a folder name has it*"""
-    return folders.slugify(hand_renames.nfc(idRow["title"]))
+    """*an `ids` row's title in the form that `_comparable_slug` gives*"""
+    return _comparable_slug(hand_renames.nfc(idRow["title"]))
+
+
+def _comparable_slug(title):
+    """
+    *a title as a folder name has it, without separators at the start*
+
+    `title_in` drops the separators after a code, so a stored title such
+    as `"-20 freezer"` has to lose its own before the two are compared.
+    """
+    slug = folders.slugify(title)
+    return hand_renames.without_leading_separators(slug) or slug
 
 
 def _parent_path(idRow):

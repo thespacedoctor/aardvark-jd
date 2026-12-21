@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from aardvark_jd import adopt as adopt_module
-from aardvark_jd import change_dir, db, locate, paths
+from aardvark_jd import change_dir, db, dropbox_client, hand_renames, locate, paths
 from aardvark_jd.add_area import add_area
 from aardvark_jd.add_category import add_category
 from aardvark_jd.add_id import add_id
@@ -90,6 +90,9 @@ def _snapshot(dbConn):
         for name in folderNames:
             snapshot[os.path.join(parent, name)] = "folder"
         for name in fileNames:
+            if os.path.islink(os.path.join(parent, name)):
+                snapshot[os.path.join(parent, name)] = "link"
+                continue
             with open(os.path.join(parent, name), "rb") as stream:
                 snapshot[os.path.join(parent, name)] = hashlib.sha256(stream.read()).hexdigest()
     return snapshot
@@ -174,6 +177,10 @@ def test_a_project_is_adopted_too(dbConn):
     ("a11.10 Heart Clinic", "Heart Clinic", "A11.10_heart_clinic"),
     ("A.11.10 Heart Clinic", "Heart Clinic", "A11.10_heart_clinic"),
     ("A11.10 2 Clinics", "2 Clinics", "A11.10_2_clinics"),
+    ("A11.10 - Heart Clinic", "Heart Clinic", "A11.10_heart_clinic"),
+    ("A11.10-Heart-Clinic", "Heart-Clinic", "A11.10_heart-clinic"),
+    ("A11.10. Heart Clinic", "Heart Clinic", "A11.10_heart_clinic"),
+    ("A11.10: \u2013 \u2014_Heart Clinic", "Heart Clinic", "A11.10_heart_clinic"),
     (unicodedata.normalize("NFD", "A11.10 Café"), "Café", "A11.10_café"),
 ])
 def test_the_title_comes_from_the_folder_name(dbConn, folderName, title, normalized):
@@ -192,6 +199,13 @@ def test_the_same_slug_keeps_the_stored_title(dbConn, folderName):
     assert [item.code for item in adopted] == ["A11.10"]
     assert _row(dbConn)["title"] == "Cardiologist"
     assert "A11.10_cardiologist" in _names_beside(_row(dbConn)["folder_path"])
+
+
+def test_a_stored_title_that_starts_with_a_separator_is_kept(dbConn):
+    add_id(log=log, dbConn=dbConn, domain="areas", categoryRef="A11", title="-20 freezer", description="d").get()
+    _by_hand(dbConn, "A11.12_-20_FREEZER", itemNumber=12)
+    _adopt(dbConn, "A11.12")
+    assert (_row(dbConn, 12)["title"], _row(dbConn, 12)["folder_name"]) == ("-20 freezer", "A11.12_-20_freezer")
 
 
 def test_a_capitals_only_rename_is_detected_and_keeps_its_dropbox_link(dbConn):
@@ -216,13 +230,20 @@ def test_a_folder_that_differs_only_in_unicode_form_is_not_a_rename(dbConn):
 
 def test_a_scan_adopts_the_clear_cases_and_lists_the_rest(dbConn):
     _by_hand(dbConn, "A11.10 Heart Clinic")
-    _by_hand(dbConn, "Teeth", itemNumber=11)
+    os.mkdir(_by_hand(dbConn, "A11.11 Teeth", itemNumber=11) + " copy")
 
     adopted, notAdopted, _warnings = _adopt(dbConn)
 
     assert [item.code for item in adopted] == ["A11.10"]
     assert [problem.code for problem in notAdopted] == ["A11.11"]
     assert _row(dbConn, 11)["title"] == "Dentist"
+
+
+def test_a_scan_adopts_every_id_that_still_has_a_folder_with_its_code(dbConn):
+    _by_hand(dbConn, "A11.10 Heart Clinic")
+    _by_hand(dbConn, "A11.11 Teeth", itemNumber=11)
+    adopted, notAdopted, _warnings = _adopt(dbConn)
+    assert ([item.code for item in adopted], notAdopted) == (["A11.10", "A11.11"], [])
 
 
 @pytest.mark.parametrize("ref", [None, "A11.10"])
@@ -273,6 +294,72 @@ def test_an_id_never_takes_over_the_folder_of_another_missing_id(dbConn):
     problems = _assert_scan_and_ref_change_nothing(dbConn, "Cardiologist", ref="A11.11")
 
     assert sorted(problem.code for problem in problems) == ["A11.10", "A11.11"]
+
+
+def test_a_scan_does_not_guess_when_a_sibling_has_lost_its_folder(dbConn):
+    """*the cardiologist's folder was given the dentist's code and a new title, and the dentist's own is gone*"""
+    os.rmdir(_row(dbConn, 11)["folder_path"])
+    _by_hand(dbConn, "A11.11_gamma")
+    before = _snapshot(dbConn)
+
+    adopted, notAdopted, _warnings = _adopt(dbConn)
+
+    assert adopted == []
+    assert [(problem.code, problem.kind) for problem in notAdopted] == [
+        ("A11.10", "missing"), ("A11.11", "code_changed"),
+    ]
+    assert "A11.10" in str(notAdopted[1]) and "`aardvark adopt A11.11`" in str(notAdopted[1])
+    assert _snapshot(dbConn) == before
+
+
+def test_a_ref_adopts_although_a_sibling_has_lost_its_folder(dbConn):
+    """*the user has named the ID, and a sibling that was deleted for good must not block it*"""
+    os.rmdir(_row(dbConn, 11)["folder_path"])
+    _by_hand(dbConn, "A11.10 Heart Clinic")
+    adopted, _notAdopted, _warnings = _adopt(dbConn, "A11.10")
+    assert [item.code for item in adopted] == ["A11.10"]
+    assert _row(dbConn)["title"] == "Heart Clinic"
+
+
+def test_a_scan_adopts_an_unchanged_title_although_a_sibling_has_lost_its_folder(dbConn):
+    os.rmdir(_row(dbConn, 11)["folder_path"])
+    _by_hand(dbConn, "A11.10 Cardiologist")
+    assert [item.code for item in _adopt(dbConn)[0]] == ["A11.10"]
+
+
+@pytest.mark.parametrize("isBroken", [False, True])
+def test_a_link_is_never_adopted(dbConn, tmp_path, isBroken):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    os.rmdir(_row(dbConn)["folder_path"])
+    os.symlink(target, f"{os.path.dirname(_row(dbConn)['folder_path'])}/A11.10 Heart Clinic")
+    if isBroken:
+        target.rmdir()
+    problems = _assert_scan_and_ref_change_nothing(dbConn, "is a link")
+    assert [problem.kind for problem in problems] == ["link"]
+
+
+@pytest.mark.parametrize("isBroken", [False, True])
+def test_a_recorded_folder_that_is_a_link_is_in_place(dbConn, tmp_path, isBroken):
+    """*a broken link is one whose target is, for example, on a disk that is offline*"""
+    folderPath = _row(dbConn)["folder_path"]
+    os.rename(folderPath, tmp_path / "elsewhere")
+    os.symlink(tmp_path / "elsewhere", folderPath)
+    if isBroken:
+        os.rmdir(tmp_path / "elsewhere")
+    before = _snapshot(dbConn)
+    assert _adopt(dbConn) == ([], [], [])
+    assert _adopt(dbConn, "A11.10") == ([], [], [])
+    assert hand_renames.survey(dbConn).leftAlone == frozenset()
+    assert _snapshot(dbConn) == before
+
+
+def test_a_file_with_the_code_is_not_a_folder_to_adopt(dbConn):
+    folderPath = _by_hand(dbConn, "A11.10 Heart Clinic")
+    with open(f"{os.path.dirname(folderPath)}/A11.10 notes.txt", "w") as stream:
+        stream.write("not a folder")
+    assert _adopt(dbConn, "A11.10")[0]
+    assert _row(dbConn)["title"] == "Heart Clinic"
 
 
 def test_two_folders_with_the_code_are_both_listed(dbConn):
@@ -347,6 +434,72 @@ def test_an_unreadable_parent_is_reported_once(dbConn, unreadable):
     assert "cannot be read" in str(notAdopted[0])
 
 
+def test_an_error_without_a_text_is_named_by_its_type(dbConn, monkeypatch):
+    listFolder = os.scandir
+
+    def refuse(folderPath):
+        if os.path.basename(folderPath).startswith("A11_"):
+            raise PermissionError
+        return listFolder(folderPath)
+
+    monkeypatch.setattr(os, "scandir", refuse)
+    assert "cannot be read (PermissionError)" in str(_adopt(dbConn)[1][0])
+
+
+# ---------------------------------------------------------------- a disk that ignores capitals
+
+@pytest.fixture
+def forgivingDisk(monkeypatch):
+    """*every path opens, as the recorded one does on macOS after a rename that changes only capitals*"""
+    for check in ("exists", "lexists", "isdir"):
+        monkeypatch.setattr(os.path, check, lambda _path: True)
+
+
+def test_a_recorded_name_has_to_match_the_listing_and_not_only_open(forgivingDisk):
+    siblingNames = frozenset({"A11.10_Cardiologist"})
+    assert hand_renames.recorded_name_on_disk("/x/A11.10_cardiologist", siblingNames) is None
+    assert hand_renames.recorded_name_on_disk("/x/A11.10_Cardiologist", siblingNames) == "A11.10_Cardiologist"
+
+
+@pytest.mark.parametrize("opens", [True, False])
+def test_another_unicode_form_counts_only_if_the_recorded_path_opens(monkeypatch, opens):
+    monkeypatch.setattr(os.path, "isdir", lambda _path: opens)
+    decomposed = unicodedata.normalize("NFD", "A11.10_café")
+    found = hand_renames.recorded_name_on_disk("/x/A11.10_café", frozenset({decomposed}))
+    assert found == (decomposed if opens else None)
+
+
+def test_a_survey_finds_a_capitals_only_rename_although_the_recorded_path_opens(dbConn, forgivingDisk):
+    _by_hand(dbConn, "A11.10_Cardiologist")
+    found = hand_renames.survey(dbConn)
+    assert [row["item_number"] for row in found.missingIds.values()] == [10]
+
+
+def test_a_survey_accepts_another_unicode_form_if_the_recorded_path_opens(dbConn, forgivingDisk):
+    add_id(log=log, dbConn=dbConn, domain="areas", categoryRef="A11", title="Café", description="d").get()
+    _by_hand(dbConn, unicodedata.normalize("NFD", "A11.12_café"), itemNumber=12)
+    assert hand_renames.survey(dbConn).missingIds == {}
+
+
+def test_a_survey_lists_the_system_root_once(dbConn, monkeypatch):
+    listed = []
+    listFolder = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda folderPath: listed.append(folderPath) or listFolder(folderPath))
+    hand_renames.survey(dbConn)
+    assert listed.count(_root(dbConn)) == 1
+    assert len(listed) == len(set(listed))
+
+
+def test_an_adoption_reads_the_recorded_paths_once(dbConn, monkeypatch):
+    reads = []
+    readRows = db.entity_rows_for_path_prefix
+    monkeypatch.setattr(db, "entity_rows_for_path_prefix", lambda conn: reads.append(1) or readRows(conn))
+    for itemNumber in (10, 11):
+        os.rmdir(_row(dbConn, itemNumber)["folder_path"])
+    assert len(_adopt(dbConn)[1]) == 2
+    assert len(reads) == 1
+
+
 # ---------------------------------------------------------------- failures and crashes
 
 def test_a_refused_folder_rename_restores_the_index(dbConn, monkeypatch):
@@ -378,6 +531,8 @@ def test_adopting_again_repairs_a_crash_around_the_folder_rename(dbConn, monkeyp
             moveFolder(source, destination)
         raise killed()
 
+    recordedPath = _row(dbConn)["folder_path"]
+    db.upsert_dropbox_link(dbConn, recordedPath, "https://dropbox.example/old")
     _by_hand(dbConn, "A11.10 Heart Clinic")
     monkeypatch.setattr(os, "rename", die)
     with pytest.raises(killed):
@@ -390,7 +545,21 @@ def test_adopting_again_repairs_a_crash_around_the_folder_rename(dbConn, monkeyp
     assert notAdopted == []
     assert _row(dbConn)["title"] == "Heart Clinic"
     assert "A11.10_heart_clinic" in _names_beside(_row(dbConn)["folder_path"])
+    assert db.get_dropbox_link(dbConn, recordedPath) is None
     assert _adopt(dbConn) == ([], [], [])
+
+
+def test_a_sync_makes_a_forgotten_dropbox_link_again(dbConn, tmp_path):
+    """*so losing the cached links when the folder rename is refused does no harm*"""
+    class fake_dropbox:
+        def shared_link(self, dropboxPath):
+            return f"https://dropbox.example{dropboxPath}"
+
+    folderPath = _row(dbConn)["folder_path"]
+    assert db.get_dropbox_link(dbConn, folderPath) is None
+    url = dropbox_client.url_for_path(dbConn, fake_dropbox(), str(tmp_path), folderPath, log)
+    assert url.endswith("/A11.10_cardiologist")
+    assert db.get_dropbox_link(dbConn, folderPath)["dropbox_url"] == url
 
 
 # ---------------------------------------------------------------- the prompt
@@ -417,6 +586,71 @@ def test_return_accepts_the_title_and_an_invalid_one_is_asked_again(dbConn, monk
     _by_hand(dbConn, "A11.10 Heart Clinic")
     _adopt(dbConn, "A11.10", interactive=True)
     assert _row(dbConn)["title"] == title
+
+
+def test_a_refused_folder_rename_gives_a_message_that_is_safe_to_print(dbConn, monkeypatch):
+    def refuse(_source, _target):
+        raise OSError("no\x1b[2J access")
+
+    _by_hand(dbConn, "A11.10 Heart Clinic")
+    monkeypatch.setattr(os, "rename", refuse)
+    _adopted, notAdopted, _warnings = _adopt(dbConn)
+    assert notAdopted[0].kind == "not_renamed"
+    assert "\x1b" not in str(notAdopted[0])
+    assert _row(dbConn)["title"] == "Cardiologist"
+
+
+def test_a_rejected_title_is_offered_again_as_it_was_typed(dbConn, monkeypatch):
+    offered, replies = [], iter(["Heart/Unit", "Heart Unit"])
+
+    def answer(_code, title):
+        offered.append(title)
+        return next(replies)
+
+    monkeypatch.setattr(adopt_module, "_edit_title", answer)
+    _by_hand(dbConn, "A11.10 Heart Clinic")
+    _adopt(dbConn, "A11.10", interactive=True)
+    assert offered == ["Heart Clinic", "Heart/Unit"]
+    assert _row(dbConn)["title"] == "Heart Unit"
+
+
+@pytest.mark.parametrize("hasReadline", [True, False])
+def test_the_prompt_never_shows_a_control_character(dbConn, monkeypatch, hasReadline):
+    shown = []
+
+    class fake_readline:
+        hook = None
+
+        def set_startup_hook(self, hook=None):
+            self.hook = hook
+
+        def insert_text(self, text):
+            shown.append(text)
+
+    editor = fake_readline() if hasReadline else None
+
+    def read_line(prompt=""):
+        shown.append(prompt)
+        if editor and editor.hook:
+            editor.hook()
+        return ""
+
+    monkeypatch.setattr(adopt_module, "readline", editor)
+    monkeypatch.setattr("builtins.input", read_line)
+    _by_hand(dbConn, "A11.10 Heart\x1b[2J Clinic")
+    _adopt(dbConn, "A11.10", interactive=True)
+    assert "\x1b" not in "".join(shown)
+    assert "Heart[2J Clinic" in "".join(shown)
+    assert _row(dbConn)["title"] == "Heart[2J Clinic"
+
+
+def test_accepting_the_prompt_keeps_a_stored_title_exactly(dbConn, monkeypatch):
+    """*the prompt shows the no-break space as a space, but the title did not change*"""
+    rename(log=log, dbConn=dbConn, ref="A11.10", title="Heart\u00a0clinic", interactive=False).get()
+    monkeypatch.setattr("builtins.input", lambda *_args: "Heart clinic")
+    _by_hand(dbConn, "A11.10_HEART CLINIC")
+    _adopt(dbConn, "A11.10", interactive=True)
+    assert _row(dbConn)["title"] == "Heart\u00a0clinic"
 
 
 def test_ending_the_input_at_the_prompt_skips_the_id(dbConn, monkeypatch):

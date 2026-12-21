@@ -310,7 +310,7 @@ Without a reference, `aardvark adopt` looks for every renamed ID folder, project
 
 An ID is a clear case when its old folder name is gone, and one folder in the same place starts with its code. For each one, `adopt` does this:
 
-1. It takes the title from the folder name. `A11.10 Heart Clinic` gives the title `Heart Clinic`. If only capitals, spaces or underscores changed, the ID keeps the title it had.
+1. It takes the title from the folder name. `A11.10 Heart Clinic` and `A11.10 - Heart Clinic` both give the title `Heart Clinic`. If only capitals, spaces, underscores or the separator after the code changed, the ID keeps the title it had.
 2. It shows you the title. Press Enter to accept it, or edit it first. There is no prompt with `--json`, or when no terminal is connected. The title is not spell-checked.
 3. It gives the folder its standard name, for example `A11.10_heart_clinic`, and updates the index.
 4. It starts a sync, so that the mirrors get the new title in the same way as after `rename`. Pass `--wait` to wait for the sync.
@@ -322,7 +322,9 @@ In these cases `adopt` changes nothing, tells you what it found, and exits with 
 | What `adopt` finds | What to do |
 | --- | --- |
 | The code was changed or removed | Put the code back at the start of the folder name. The message says so if the new code belongs to another ID. |
+| The folder has a new title, and another ID in the same place has no folder with its code. The folder may be the one of that other ID, with the wrong code. | If the folder does belong to the ID whose code it has, run `aardvark adopt` with that code, for example `aardvark adopt A11.11`. If not, correct the code. |
 | Two or more folders have the code | Keep the code on one of them only. |
+| The folder with the code is a link | Put the folder itself there. A link that aardvark already has in its index keeps working. |
 | No folder has the code | Put the folder back. The ID stays in the index. |
 | The folder of an area or category was renamed or cannot be read | Put that folder back under its old name. `adopt` reports it once, and not every ID in it. |
 | Another item already has the standard name | Rename or move one of them. |

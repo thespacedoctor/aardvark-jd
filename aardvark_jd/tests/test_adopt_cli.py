@@ -92,7 +92,8 @@ def test_adopt_prints_the_code_and_the_new_folder(renamedByHand, capsys, ref):
 
 
 def test_a_scan_with_an_unclear_case_adopts_the_rest_and_exits_non_zero(renamedByHand, capsys):
-    _by_hand(renamedByHand, "A11.11_dentist", "dentist")
+    _by_hand(renamedByHand, "A11.11_dentist", "A11.11 Teeth")
+    os.mkdir(f"{_category_path(renamedByHand)}/A11.11 Teeth copy")
     assert _exit_code("adopt") == 1
     captured = capsys.readouterr()
     assert captured.out.startswith("A11.10  ")
@@ -126,7 +127,8 @@ def test_json_lists_what_was_adopted_and_what_was_not(renamedByHand, monkeypatch
     monkeypatch.setattr(
         "builtins.input", lambda *_args: (_ for _ in ()).throw(AssertionError("must not prompt")),
     )
-    _by_hand(renamedByHand, "A11.11_dentist", "A11.12_dentist")
+    _by_hand(renamedByHand, "A11.11_dentist", "A11.11 Teeth")
+    os.mkdir(f"{_category_path(renamedByHand)}/A11.11 Teeth copy")
 
     assert _exit_code("adopt", "--json") == 1
 
@@ -135,7 +137,9 @@ def test_json_lists_what_was_adopted_and_what_was_not(renamedByHand, monkeypatch
     assert [(entity["code"], entity["title"]) for entity in result["entities"]] == [("A11.10", "Heart Clinic")]
     assert result["entities"][0]["folder_path"].endswith("A11.10_heart_clinic")
     problem, = result["not_adopted"]
-    assert (problem["code"], problem["kind"], problem["folders"]) == ("A11.11", "code_changed", ["A11.12_dentist"])
+    assert (problem["code"], problem["kind"], problem["folders"]) == (
+        "A11.11", "duplicate", ["A11.11 Teeth", "A11.11 Teeth copy"],
+    )
     assert "A11.11" in problem["message"]
 
 

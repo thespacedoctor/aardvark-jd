@@ -26,6 +26,9 @@ from aardvark_jd import codes, db, folders
 # NO DIGIT MAY FOLLOW IT, SO `A11.100` AND `A11.10.2` DO NOT READ AS `A11.10`.
 _LEADING_CODE_RE = re.compile(r"\s*([APR])\.?([0-9]{2})\.([0-9]{2})(?!\.?[0-9])", re.IGNORECASE)
 
+# WHAT A USER MAY TYPE BETWEEN THE CODE AND THE TITLE, AS IN `A11.10 - Heart`.
+_LEADING_SEPARATORS_RE = re.compile(r"\A[\s\-_.:\u2013\u2014]+")
+
 
 class missing_parent(NamedTuple):
     """*an area, a category or a domain's root folder that cannot be listed, so nothing below it can be checked*"""
@@ -50,12 +53,14 @@ class disk_survey(NamedTuple):
     - ``missingParents`` -- a list of `missing_parent`, the highest one only in each branch of the tree
     - ``leftAlone`` -- the `(entityType, entityKey)` of everything that a sync must not touch: each missing ID, and each missing parent with all that the index has below it
     - ``folderNames`` -- `{parent folder path: names of the folders in it}` for each parent of an ID that can be read
+    - ``recordedPaths`` -- `(entityType, entityKey, folderPath)` for everything that the index has a folder for
     """
 
     missingIds: dict[str, Any]
     missingParents: list[missing_parent]
     leftAlone: frozenset[tuple[str, str]]
     folderNames: dict[str, frozenset[str]]
+    recordedPaths: list[tuple[str, str, str]]
 
 
 def nfc(name):
@@ -83,6 +88,10 @@ def title_in(folderName):
     """
     *the title a folder name holds: the name without its code, with spaces for underscores*
 
+    Separators between the code and the title, such as the dash in
+    `"A11.10 - Heart"`, are not part of the title. A name without a code
+    keeps the ones it starts with.
+
     **Key Arguments:**
 
     - ``folderName`` -- the folder's name on disk, e.g. `"A11.10_Heart_Clinic"`
@@ -91,7 +100,16 @@ def title_in(folderName):
 
     - ``title`` -- the title, with its capitals as typed, e.g. `"Heart Clinic"`. Empty if the name is only a code.
     """
-    return " ".join(_LEADING_CODE_RE.sub("", nfc(folderName), count=1).replace("_", " ").split())
+    name = nfc(folderName)
+    code = _LEADING_CODE_RE.match(name)
+    if code:
+        name = without_leading_separators(name[code.end():])
+    return " ".join(name.replace("_", " ").split())
+
+
+def without_leading_separators(text):
+    """*a text without the spaces, dashes, underscores, dots and colons it starts with*"""
+    return _LEADING_SEPARATORS_RE.sub("", text)
 
 
 def survey(dbConn):
@@ -129,10 +147,14 @@ def survey(dbConn):
         folderNames[folderPath.rstrip("/")] = names
         return True
 
-    for domain in codes.DOMAINS:
-        domainRoot = db.get_system_folder(dbConn, f"root.{domain}")
+    domainRoots = {domain: db.get_system_folder(dbConn, f"root.{domain}") for domain in codes.DOMAINS}
+    for systemRoot in {
+        os.path.dirname(row["folder_path"].rstrip("/")) for row in domainRoots.values() if row is not None
+    }:
+        _check_system_root(systemRoot)
+
+    for domain, domainRoot in domainRoots.items():
         if domainRoot is not None:
-            _check_system_root(os.path.dirname(domainRoot["folder_path"].rstrip("/")))
             if not is_listed("system_folder", domain, f"`{domain}`", domainRoot["folder_path"]):
                 continue
         for area in db.list_areas(dbConn, domain):
@@ -148,13 +170,14 @@ def survey(dbConn):
                     if recorded_name_on_disk(idRow["folder_path"], siblingNames) is None:
                         missingIds[str(idRow["id_id"])] = idRow
 
+    recordedPaths = db.entity_rows_for_path_prefix(dbConn)
     leftAlone = {("id", idKey) for idKey in missingIds}
     leftAlone |= {
         (entityType, entityKey)
-        for entityType, entityKey, folderPath in db.entity_rows_for_path_prefix(dbConn)
+        for entityType, entityKey, folderPath in recordedPaths
         if any(_is_at_or_below(folderPath, parent.folderPath) for parent in missingParents)
     }
-    return disk_survey(missingIds, missingParents, frozenset(leftAlone), folderNames)
+    return disk_survey(missingIds, missingParents, frozenset(leftAlone), folderNames, recordedPaths)
 
 
 def recorded_name_on_disk(folderPath, siblingNames):
@@ -219,16 +242,21 @@ def _list_folders(folderPath):
     except (FileNotFoundError, NotADirectoryError):
         return None, "is missing, or was renamed by hand"
     except OSError as error:
-        return None, f"cannot be read ({error.strerror})"
+        return None, f"cannot be read ({error.strerror or type(error).__name__})"
 
 
 def _is_folder(entry):
-    """*is a directory entry a folder, or a link to one?*"""
+    """
+    *is a directory entry a folder, or a link to one?*
+
+    A link whose target cannot be reached counts too. The target may be on
+    a disk that is offline, and the link itself is still in place.
+    """
     try:
-        return entry.is_dir()
+        return entry.is_dir() or (entry.is_symlink() and not os.path.exists(entry.path))
     except OSError:
         # A LINK THAT CANNOT BE FOLLOWED MUST NOT MAKE ITS WHOLE PARENT UNREADABLE
-        return False
+        return entry.is_symlink()
 
 
 def _check_system_root(rootPath):
