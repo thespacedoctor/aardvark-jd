@@ -450,7 +450,7 @@ def _drift_reason(home):
 @pytest.fixture
 def commandLog(system, monkeypatch):
     """
-    *every message a command logs, with the retry logger on although set-up disables it*
+    *every message a command logs, with its loggers on although set-up can disable them*
 
     Set-up configures logging once per process, so only the first command in
     a test run writes to its own log file. This records the messages instead.
@@ -459,6 +459,8 @@ def commandLog(system, monkeypatch):
     # THE MESSAGE, FOLLOWED BY THE TRACEBACK IF THE RECORD CARRIES ONE.
     formatter = logging.Formatter("%(message)s")
     monkeypatch.setattr(http_retry.log, "disabled", False)
+    # THE COMMANDS' OWN LOGGER. WHICH TESTS RAN BEFORE DECIDES WHETHER IT IS OFF.
+    monkeypatch.setattr(logging.getLogger("fundamentals.logs"), "disabled", False)
     monkeypatch.setattr(
         logging.Logger, "callHandlers", lambda self, record: messages.append(formatter.format(record)),
     )
@@ -571,8 +573,8 @@ def test_a_failed_connect_dropbox_prints_a_clear_error(failure, system, monkeypa
 
 
 def test_debug_logging_does_not_record_the_connect_credentials(system, failRequests, commandLog, monkeypatch, capsys):
-    monkeypatch.setattr(logging.getLogger("fundamentals.logs"), "level", logging.DEBUG)
-    logging.getLogger("fundamentals.logs").manager._clear_cache()
+    # THE LEVEL ITSELF WILL NOT DO: FROM `fundamentals` 3 ON, EVERY COMMAND SETS IT AGAIN.
+    monkeypatch.setattr(logging.Logger, "isEnabledFor", lambda self, level: True)
     failRequests(_connection_error)
 
     with pytest.raises(SystemExit):
