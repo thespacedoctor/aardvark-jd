@@ -250,6 +250,18 @@ def test_control_characters_in_an_item_id_do_not_reach_a_message(outcome, failRe
     assert "/projects/item[2J/archive" in str(excInfo.value)
 
 
+@pytest.mark.parametrize("outcome", [_connection_error, _status(400), _status(429)])
+def test_a_secret_in_a_request_path_does_not_reach_a_message(outcome, failRequests, retryLog):
+    failRequests(outcome)
+
+    with pytest.raises((TodoistApiError, requests.RequestException)) as excInfo:
+        TodoistClient(apiToken=DUMMY_TOKEN).archive_project(DUMMY_TOKEN)
+
+    _assert_clean(str(excInfo.value))
+    _assert_clean(retryLog.text)
+    assert "/projects/[redacted]/archive" in str(excInfo.value)
+
+
 def test_a_token_that_cannot_be_sent_raises_a_clean_error():
     # A LISTENING PORT, SO THE REQUEST GETS AS FAR AS WRITING ITS HEADERS.
     with socket.socket() as server:
