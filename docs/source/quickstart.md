@@ -310,7 +310,7 @@ Without a reference, `aardvark adopt` looks for every renamed ID folder, project
 
 An ID is a clear case when its old folder name is gone, and one folder in the same place starts with its code. For each one, `adopt` does this:
 
-1. It takes the title from the folder name. `A11.10 Heart Clinic` and `A11.10 - Heart Clinic` both give the title `Heart Clinic`. If only capitals, spaces, underscores or the separator after the code changed, the ID keeps the title it had.
+1. It takes the title from the folder name. `A11.10 Heart Clinic` and `A11.10 - Heart Clinic` both give the title `Heart Clinic`. If only capitals, spaces, underscores or the separator after the code changed, the ID keeps the title it had. A dot or dash at the start of a new title is dropped too, so `A11.10 .NET notes` gives `NET notes`.
 2. It shows you the title. Press Enter to accept it, or edit it first. There is no prompt with `--json`, or when no terminal is connected. The title is not spell-checked.
 3. It gives the folder its standard name, for example `A11.10_heart_clinic`, and updates the index.
 4. It starts a sync, so that the mirrors get the new title in the same way as after `rename`. Pass `--wait` to wait for the sync.

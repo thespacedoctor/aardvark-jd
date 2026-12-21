@@ -393,7 +393,11 @@ class adopt(object):
 
         try:
             if actualPath == newPath:
-                point_index_at_new_name()
+                try:
+                    point_index_at_new_name()
+                except Exception:
+                    self.dbConn.rollback()
+                    raise
             else:
                 folders.move_folder_and_reindex(
                     self.dbConn, actualPath, newPath,

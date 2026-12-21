@@ -4,6 +4,7 @@ import hashlib
 import io
 import logging
 import os
+import sqlite3
 import sys
 import unicodedata
 
@@ -547,6 +548,22 @@ def test_adopting_again_repairs_a_crash_around_the_folder_rename(dbConn, monkeyp
     assert "A11.10_heart_clinic" in _names_beside(_row(dbConn)["folder_path"])
     assert db.get_dropbox_link(dbConn, recordedPath) is None
     assert _adopt(dbConn) == ([], [], [])
+
+
+def test_a_database_error_leaves_no_half_made_change(dbConn, monkeypatch):
+    # THE NAME IS STANDARD ALREADY, SO ONLY THE INDEX HAS TO CHANGE
+    _by_hand(dbConn, "A11.10_heart_clinic")
+    before = _snapshot(dbConn)
+
+    def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(db, "delete_dropbox_links_with_prefix", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        _adopt(dbConn, "A11.10")
+
+    assert not dbConn.in_transaction
+    assert _snapshot(dbConn) == before
 
 
 def test_a_sync_makes_a_forgotten_dropbox_link_again(dbConn, tmp_path):
