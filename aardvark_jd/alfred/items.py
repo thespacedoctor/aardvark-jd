@@ -368,7 +368,9 @@ def reference_payload(contract, entityType, domain=None):
             "title": title,
             "subtitle": _relative_path(entity["folder_path"], rootPath),
             "match": _match_string(entity, rootPath),
-            "arg": code,
+            # EMPTY, BECAUSE THE NEXT STEP MAY TAKE TYPED TEXT AND RECEIVE THIS
+            # AS ITS QUERY. THE CODE TRAVELS IN THE VARIABLES.
+            "arg": "",
             "valid": True,
             # `root_path` TRAVELS WITH THE PICK BECAUSE THE LATER STEPS NEED
             # IT AND MUST NOT FETCH THE WHOLE INDEX AGAIN TO GET IT.
@@ -425,7 +427,7 @@ def domain_letter_payload(contract):
     rootPath = (contract.get("system") or {}).get("root_path")
     return {"items": [
         _row(
-            f"{name}", subtitle, arg=letter, valid=True,
+            f"{name}", subtitle, valid=True,
             variables={"action": "reference", "domainLetter": letter, "root_path": rootPath or ""},
         )
         for letter, name, subtitle in _DOMAIN_LETTERS

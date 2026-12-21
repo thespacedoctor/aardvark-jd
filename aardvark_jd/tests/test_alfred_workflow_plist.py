@@ -124,15 +124,16 @@ def test_no_object_inlines_a_script_body():
 
 def test_every_step_that_takes_typed_text_accepts_typing():
     """*Alfred drops a "No Argument" step as soon as anything is typed, as seen in the `add_project` title step*"""
-    argumentTypes = {
-        entry["config"]["scriptfile"]: entry["config"]["argumenttype"]
+    # EVERY SUCH STEP IS NAMED `<command>_arguments.sh` OR `<command>_emoji.sh`
+    typingSteps = [
+        (entry["config"]["scriptfile"], entry["config"]["argumenttype"])
         for entry in _objects()
-        if entry["config"].get("scriptfile", "").endswith(("_arguments.sh", "_emoji.sh"))
-        and entry["type"] == "alfred.workflow.input.scriptfilter"
-    }
+        if entry["type"] == "alfred.workflow.input.scriptfilter"
+        and entry["config"]["scriptfile"].endswith(("_arguments.sh", "_emoji.sh"))
+    ]
 
-    assert len(argumentTypes) >= 7
-    assert set(argumentTypes.values()) == {OPTIONAL_ARGUMENT_TYPE}, argumentTypes
+    assert {"scripts/add_project_arguments.sh", "scripts/set_emoji_emoji.sh"} <= {name for name, _ in typingSteps}
+    assert [step for step in typingSteps if step[1] != OPTIONAL_ARGUMENT_TYPE] == []
 
 
 def test_object_uids_are_unique():
