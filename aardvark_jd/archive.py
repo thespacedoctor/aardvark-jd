@@ -38,7 +38,7 @@ Author
 import os
 from datetime import datetime
 
-from aardvark_jd import codes, db, folders, paths, refs
+from aardvark_jd import codes, db, doc_links, folders, paths, refs
 
 
 class archive(object):
@@ -277,16 +277,19 @@ class archive(object):
 
         **Return:**
 
-        - ``links`` -- a dict with keys `craft`, `craft_document`, `todoist_id`, `todoist`, `gdrive_id`, `gdrive`, `dropbox`
+        - ``links`` -- a dict with keys `craft`, `craft_next`, `craft_document`, `todoist_id`, `todoist`, `gdrive_id`, `gdrive`, `dropbox`
         """
         entityKey = str(self._entity_key(entityType, row))
         craftLink = db.get_craft_link(self.dbConn, entityType, entityKey)
+        craftNextLink = db.get_craft_link(self.dbConn, f"{entityType}:next", entityKey)
         craftIndexLink = db.get_craft_link(self.dbConn, f"{entityType}:index", entityKey)
         todoistLink = db.get_todoist_link(self.dbConn, entityType, entityKey)
         gdriveLink = db.get_gdrive_link(self.dbConn, entityType, entityKey)
         dropboxLink = db.get_dropbox_link(self.dbConn, row["folder_path"])
         return {
             "craft": craftLink["craft_url"] if craftLink else None,
+            # THE FOLDER A CRAFT SYNC HAS NOT FINISHED MOVING THIS ONE INTO
+            "craft_next": (craftNextLink["craft_url"] or "") if craftNextLink else None,
             "craft_document": craftIndexLink["craft_document_id"] if craftIndexLink else None,
             "todoist_id": todoistLink["todoist_project_id"] if todoistLink else None,
             "todoist": todoistLink["todoist_url"] if todoistLink else None,
@@ -433,7 +436,7 @@ class archive(object):
 
     def _forget_reserved_scaffolding(self, entityType, domain, row, descendants):
         """
-        *drop the `system_folders` rows for reserved scaffolding travelling into the archive*
+        *drop the `system_folders` rows, and their Craft links, for reserved scaffolding travelling into the archive*
 
         `folders.create_reserved_system_ids` early-returns on an
         already-recorded folder key, so leaving these behind would mean the
@@ -450,19 +453,17 @@ class archive(object):
         if entityType == "id":
             return
 
-        if entityType == "category":
-            db.delete_system_folders_with_prefix(self.dbConn, f"{domain}.{row['ac_number']}.")
-            return
-
         # AN AREA TAKES ITS OWN SYSTEM FOLDER AND EVERY CATEGORY'S WITH IT. THE
         # TWO PREFIXES CANNOT COLLIDE: A DECADE START IS ALWAYS A MULTIPLE OF
         # TEN, AND A CATEGORY NUMBER NEVER IS.
-        db.delete_system_folders_with_prefix(self.dbConn, f"{domain}.{row['decade_start']}.")
-        for descendantType, descendantRow in descendants:
-            if descendantType == "category":
-                db.delete_system_folders_with_prefix(
-                    self.dbConn, f"{domain}.{descendantRow['ac_number']}.",
-                )
+        numbers = [row["ac_number"] if entityType == "category" else row["decade_start"]]
+        numbers += [
+            descendantRow["ac_number"] for descendantType, descendantRow in descendants
+            if descendantType == "category"
+        ]
+        for number in numbers:
+            db.delete_system_folders_with_prefix(self.dbConn, f"{domain}.{number}.")
+            db.delete_craft_system_folder_links_with_prefix(self.dbConn, f"{domain}.{number}.")
 
     def _archive_in_gdrive(self, entityType, row, mirrorLinks):
         """
@@ -563,6 +564,15 @@ class archive(object):
         if not (self.settings.get("craft") or {}).get("enabled"):
             return
 
+        # A MOVE THAT IS NOT FINISHED LEAVES THE CONTENTS IN TWO FOLDERS, AND THE
+        # RECORD OF THE SECOND ONE HAS JUST BEEN DELETED. SO NAME BOTH HERE.
+        folderNames = None
+        if mirrorLinks["craft_next"] is not None:
+            folderNames = " and ".join(
+                f"'{folders.short_name(doc_links.craft_folder_link_parts(url)[0] or 'unknown name')}'"
+                for url in (mirrorLinks["craft"], mirrorLinks["craft_next"])
+            )
+
         documentId = mirrorLinks["craft_document"]
         if documentId:
             try:
@@ -573,14 +583,23 @@ class archive(object):
                     apiUrl=craftSettings["api_url"], apiToken=craftSettings["api_token"],
                 )
                 stamp = datetime.now().strftime("%Y-%m-%d")
+                advice = (
+                    f". Its contents can be in two folders, {folderNames}: check both before you delete either."
+                    if folderNames else ", safe to delete."
+                )
                 client.add_block(
-                    documentId,
-                    f"> ⚠️ Archived {stamp} - no longer tracked by aardvark, safe to delete.",
-                    position="start",
+                    documentId, f"> ⚠️ Archived {stamp} - no longer tracked by aardvark{advice}", position="start",
                 )
             except Exception as error:
                 self.warnings.append(f"could not add the Craft archive banner: {error}")
 
+        if folderNames:
+            self.warnings.append(
+                f"a Craft sync had not finished moving this entity, so its contents can be in two folders, "
+                f"{folderNames} - check both in the Craft app, and delete them by hand only when you have "
+                "what you need"
+            )
+            return
         self.warnings.append(
             f"the Craft folder for '{folders.display_name(row['folder_name'])}' cannot be moved or "
             "deleted via the API - delete it by hand in the Craft app"
