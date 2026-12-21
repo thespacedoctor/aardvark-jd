@@ -210,6 +210,17 @@ def test_a_failed_pass_leaves_the_craft_move_in_place_and_the_next_sync_repairs_
     assert db.drifted_mirrors(dbConn) == []
 
 
+def test_a_todoist_sync_on_its_own_does_not_run_the_pass(dbConn, settings, todoistClient, project, monkeypatch):
+    """*only a full sync runs the pass, so `todoist_sync` and `connect_todoist` must not*"""
+    monkeypatch.setattr(
+        todoist_sync_module.todoist_sync, "refresh_descriptions", lambda self: pytest.fail("the final pass ran"),
+    )
+
+    summary = todoist_sync_module.todoist_sync(log=log, dbConn=dbConn, settings=settings).get()
+
+    assert summary["projects_created"] > 0
+
+
 def test_the_pass_does_not_retry_a_project_todoist_just_refused(
     dbConn, todoistClient, full_sync, project, monkeypatch,
 ):

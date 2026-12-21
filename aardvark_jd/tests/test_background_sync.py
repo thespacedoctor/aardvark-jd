@@ -421,6 +421,18 @@ def test_a_clean_final_pass_keeps_an_earlier_todoist_warning(indexDb, monkeypatc
     assert [(row["mirror"], row["last_failure_reason"]) for row in drifted] == [("todoist", "first was not renamed")]
 
 
+def test_a_failed_final_pass_after_a_warning_reports_both_and_stores_the_failure(indexDb, monkeypatch):
+    """*there is one drift marker per mirror, and the next sync raises the warning again if it still applies*"""
+    todoist = _FakeEngine([{"warnings": ["first was not renamed"]}], refreshError=requests.ConnectionError("reset"))
+    _patch_engines(monkeypatch, todoist=todoist)
+
+    failures, _abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert failures == [("todoist", "first was not renamed", "not-renamed"), ("todoist", "reset", "network")]
+    drifted = db.drifted_mirrors(indexDb)
+    assert [(row["mirror"], row["last_failure_class"]) for row in drifted] == [("todoist", "network")]
+
+
 def test_run_sync_repeats_the_repair_when_a_mutation_arrived_mid_run(indexDb, systemRoot, monkeypatch):
     """*the pending flag is re-checked on completion, so the loop drains as the user stops typing*"""
     craft = _FakeEngine([])
