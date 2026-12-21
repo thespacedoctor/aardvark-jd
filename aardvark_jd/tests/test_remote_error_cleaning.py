@@ -6,15 +6,20 @@ Every ID and token here is a dummy, and every request is scripted or goes to a c
 
 import json
 import logging
+import os
+import pathlib
 import socket
+import subprocess
 import sys
+import threading
 import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import requests
 from docopt import docopt
 
-from aardvark_jd import background_sync, cl_utils, db, http_retry, paths, settings_writer
+from aardvark_jd import background_sync, cl_utils, db, http_retry, oauth, paths, settings_writer
 from aardvark_jd.connect_dropbox import connect_dropbox
 from aardvark_jd.connect_gdrive import connect_gdrive
 from aardvark_jd.craft_client import CraftApiError, CraftClient
@@ -198,6 +203,68 @@ def test_a_request_made_without_a_label_reports_the_host_only(failRequests, retr
     _assert_clean(retryLog.text)
 
 
+# ------------------------------------------------------------- finding a secret in text
+
+def test_a_short_secret_leaves_ordinary_text_and_the_reason_class_alone(failRequests):
+    failRequests(lambda url: FakeResponse(401, text="unauthorized: the token is not valid"))
+
+    with pytest.raises(CraftApiError) as excInfo:
+        CraftClient(apiUrl="https://connect.craft.do/links/token/api/v1", apiToken="a").list_folders()
+
+    assert str(excInfo.value) == "craft API GET /folders failed (401): unauthorized: the token is not valid"
+    assert background_sync.classify_failure(excInfo.value) == "auth"
+
+
+@pytest.mark.parametrize("secret,text", [
+    ('dummy/"id"/x', r'saw dummy/\"id\"/x'),
+    ('dummy/"id"/x', r'saw dummy\/\"id\"\/x'),
+    ("dummy-\u00e9-id", r"saw dummy-\u00e9-id"),
+    ("dummy id/x+y", "saw dummy+id%2Fx%2By"),
+    ("dummy id/x+y", "saw dummy%20id/x%2By"),
+    ("dummy-identifier", "saw dummy-iden\r\n  tifier"),
+    ("dummy-identifier", "saw dummy\x00-iden\u200dtifier"),
+    ("dummy-identifier", "saw d u m m y-identifier"),
+])
+def test_an_escaped_encoded_or_split_secret_is_removed(secret, text):
+    assert http_retry.clean_text(text, (secret,)) == "saw [redacted]"
+
+
+@pytest.mark.parametrize("secrets", [("aaaaaabbbbbb", "bbbbbbcccccc"), ("bbbbbbcccccc", "aaaaaabbbbbb")])
+def test_overlapping_secrets_leave_no_part_of_either(secrets):
+    assert http_retry.clean_text("saw aaaaaabbbbbbcccccc here", secrets) == "saw [redacted] here"
+
+
+def test_a_numeric_or_missing_secret_is_accepted():
+    assert http_retry.clean_text("saw 1234567890", (1234567890, None, "")) == "saw [redacted]"
+
+
+@pytest.mark.parametrize("outcome", [_connection_error, _status(400)])
+def test_control_characters_in_an_item_id_do_not_reach_a_message(outcome, failRequests, retryLog):
+    failRequests(outcome)
+
+    with pytest.raises((TodoistApiError, requests.RequestException)) as excInfo:
+        TodoistClient(apiToken=DUMMY_TOKEN).archive_project("item\x1b[2J\x07")
+
+    _assert_clean(str(excInfo.value))
+    _assert_clean(retryLog.text)
+    assert "/projects/item[2J/archive" in str(excInfo.value)
+
+
+def test_a_token_that_cannot_be_sent_raises_a_clean_error():
+    # A LISTENING PORT, SO THE REQUEST GETS AS FAR AS WRITING ITS HEADERS.
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        with pytest.raises(requests.RequestException) as excInfo:
+            CraftClient(
+                apiUrl=f"http://127.0.0.1:{server.getsockname()[1]}/links/{DUMMY_ID}/api/v1",
+                apiToken=f"{DUMMY_TOKEN}\u2019",
+            ).list_folders()
+
+    assert "the request could not be completed" in str(excInfo.value)
+    _assert_clean(_full_text(excInfo.value))
+
+
 # ------------------------------------------------------------- the other clients
 
 def _token_then(outcome):
@@ -377,9 +444,11 @@ def commandLog(system, monkeypatch):
     a test run writes to its own log file. This records the messages instead.
     """
     messages = []
+    # THE MESSAGE, FOLLOWED BY THE TRACEBACK IF THE RECORD CARRIES ONE.
+    formatter = logging.Formatter("%(message)s")
     monkeypatch.setattr(http_retry.log, "disabled", False)
     monkeypatch.setattr(
-        logging.Logger, "callHandlers", lambda self, record: messages.append(record.getMessage()),
+        logging.Logger, "callHandlers", lambda self, record: messages.append(formatter.format(record)),
     )
     return messages
 
@@ -498,4 +567,91 @@ def test_debug_logging_does_not_record_the_connect_credentials(system, failReque
         _run("connect_craft", CRAFT_URL, DUMMY_TOKEN)
 
     assert "connect_craft = True" in commandLog
+    assert any("Traceback" in message and "list_folders" in message for message in commandLog)
     _assert_everything_clean(capsys.readouterr(), commandLog)
+
+
+def test_a_dropbox_error_prints_a_clear_error(system, monkeypatch, capsys):
+    class refused_connect:
+        def __init__(self, **kwargs):
+            pass
+
+        def get(self):
+            raise DropboxApiError("dropbox API /x failed (400): bad")
+
+    monkeypatch.setattr(cl_utils, "connect_dropbox", refused_connect)
+
+    with pytest.raises(SystemExit) as excInfo:
+        _run("connect_dropbox", "key", "dummy-secret")
+
+    assert excInfo.value.code == 1
+    assert "error: dropbox API /x failed (400): bad" in capsys.readouterr().err
+
+
+def test_a_refused_browser_sign_in_is_cleaned(monkeypatch):
+    def visit(url):
+        redirectUri = url.split("redirect_uri=")[1]
+        threading.Thread(
+            target=requests.get, args=(redirectUri,), kwargs={"params": {"error": "denied\x1b[2J\x07"}},
+        ).start()
+
+    monkeypatch.setattr("webbrowser.open", visit)
+
+    with pytest.raises(ValueError) as excInfo:
+        oauth.loopback_capture_code(lambda uri: f"https://example.com/auth?redirect_uri={uri}")
+
+    assert str(excInfo.value) == "authorisation was refused: denied[2J"
+
+
+class _RefusingHandler(BaseHTTPRequestHandler):
+    """*answer every request with a 404 that repeats its URL, and a header line that cannot be parsed*"""
+
+    def do_GET(self):
+        body = f"no such page: {self.path}".encode()
+        self.wfile.write(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: %d\r\nnot a header\r\n\r\n%s" % (len(body), body)
+        )
+
+    def log_message(self, format, *args):
+        return
+
+
+@pytest.mark.parametrize("keepLoggers", [False, True])
+def test_debug_logging_of_a_real_request_does_not_write_the_connection_id(keepLoggers, system):
+    # A SEPARATE PROCESS, BECAUSE LOGGING IS SET UP ONLY ONCE PER PROCESS.
+    settingsPath = system / ".config" / "aardvark" / "aardvark.yaml"
+    settings = settings_writer.read_settings(str(settingsPath))
+    logSettings = settings["logging settings"]
+    logSettings["root"]["level"] = "DEBUG"
+    logSettings["handlers"]["file"]["level"] = "DEBUG"
+    if keepLoggers:
+        logSettings["disable_existing_loggers"] = False
+    settings_writer.write_settings(str(settingsPath), settings)
+    pathToLog = pathlib.Path(os.path.expanduser(logSettings["handlers"]["file"]["filename"]))
+    pathToLog.unlink(missing_ok=True)
+
+    server = HTTPServer(("127.0.0.1", 0), _RefusingHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        run = subprocess.run(
+            [
+                sys.executable, "-m", "aardvark_jd.cl_utils", "connect_craft",
+                f"http://127.0.0.1:{server.server_port}/links/{DUMMY_ID}/api/v1", DUMMY_TOKEN,
+            ],
+            env={
+                **os.environ, "NO_PROXY": "*",
+                "PYTHONPATH": str(pathlib.Path(cl_utils.__file__).parents[1]),
+            },
+            capture_output=True, text=True, timeout=60,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    logged = pathToLog.read_text()
+    assert run.returncode == 1
+    assert "connect_craft = True" in logged
+    assert "CraftApiError" in logged
+    for text in (logged, run.stdout, run.stderr):
+        assert DUMMY_ID not in text
+        assert DUMMY_TOKEN not in text

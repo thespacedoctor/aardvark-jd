@@ -55,11 +55,12 @@ Author
 : David Young
 """
 
+import json
 import logging
 import random
 import re
 import time
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 import requests
 
@@ -105,6 +106,14 @@ _ERROR_TEXT_LIMIT = 300
 # WHAT REPLACES A SECRET. `background_sync.classify_failure` READS MESSAGES, SO
 # THIS MUST NOT HOLD A WORD IT LOOKS FOR, SUCH AS "token" OR "connection".
 _REDACTED = "[redacted]"
+
+# A SHORTER SECRET IS NOT LOOKED FOR. IT WOULD MATCH INSIDE ORDINARY WORDS,
+# AND SO GARBLE THE MESSAGE AND CHANGE ITS REASON CLASS.
+_MIN_SECRET_LENGTH = 6
+
+# WHAT `folders.printable_line` LEAVES OF WHITESPACE AND INVISIBLE CHARACTERS,
+# AND SO ALL THAT CAN STILL SPLIT A SECRET IN CLEANED TEXT.
+_SPLITTERS = " \u200c\u200d"
 
 # THE RESPONSE HEADERS THAT EXPLAIN A RATE LIMIT, E.G. `Retry-After`,
 # `RateLimit-Reset` AND `X-RateLimit-Remaining`.
@@ -234,6 +243,53 @@ def shorten(error):
     return text if len(text) <= _ERROR_TEXT_LIMIT else text[:_ERROR_TEXT_LIMIT] + "..."
 
 
+def _secret_forms(secrets):
+    """
+    *every form in which cleaned text could repeat a secret: plain, URL-encoded, form-encoded or JSON-escaped*
+
+    **Key Arguments:**
+
+    - ``secrets`` -- the secrets, of any type. `None` is ignored.
+
+    **Return:**
+
+    - ``forms`` -- the forms that are long enough to look for, longest first and without `_SPLITTERS`
+    """
+    given = {str(secret) for secret in secrets if secret is not None}
+    plain = given | {unquote(secret) for secret in given}
+    encoded = plain | {
+        form for secret in plain for form in (
+            quote(secret, errors="replace"),
+            quote(secret, safe="", errors="replace"),
+            quote_plus(secret, errors="replace"),
+        )
+    }
+    escaped = {json.dumps(form, ensure_ascii=asciiOnly)[1:-1] for form in encoded for asciiOnly in (True, False)}
+    slashed = {form.replace("/", "\\/") for form in escaped}
+    forms = {
+        re.sub(f"[{_SPLITTERS}]", "", folders.printable_line(form))
+        for form in encoded | escaped | slashed
+    }
+    return sorted((form for form in forms if len(form) >= _MIN_SECRET_LENGTH), key=len, reverse=True)
+
+
+def _redact(text, secrets):
+    """*replace each stretch of text that one or more secrets cover, including secrets that overlap*"""
+    forms = _secret_forms(secrets)
+    if not forms:
+        return text
+    pattern = "|".join(f"[{_SPLITTERS}]*".join(map(re.escape, form)) for form in forms)
+    pieces = []
+    end = 0
+    # THE LOOKAHEAD FINDS A MATCH AT EVERY POSITION, EVEN INSIDE ANOTHER MATCH.
+    for match in re.finditer(f"(?=({pattern}))", text, flags=re.IGNORECASE):
+        start, stop = match.span(1)
+        if start >= end:
+            pieces += [text[end:start], _REDACTED]
+        end = max(end, stop)
+    return "".join([*pieces, text[end:]])
+
+
 def clean_text(text, secrets=()):
     """
     *text from a remote service on one line, without control characters or any of the given secrets*
@@ -241,23 +297,13 @@ def clean_text(text, secrets=()):
     **Key Arguments:**
 
     - ``text`` -- the untrusted text
-    - ``secrets`` -- strings to remove, in any letter case and also in their URL-encoded and decoded forms. Empty ones are ignored.
+    - ``secrets`` -- values to remove, in any letter case and in the forms that `_secret_forms` lists. One that is empty or shorter than `_MIN_SECRET_LENGTH` is ignored.
 
     **Return:**
 
     - ``cleaned`` -- the text, with each secret replaced by a fixed placeholder
     """
-    cleaned = folders.printable_line(str(text))
-    forms = {
-        folders.printable_line(form)
-        for secret in secrets if secret
-        for form in (secret, quote(secret, safe=""), unquote(secret))
-    } - {""}
-    if not forms:
-        return cleaned
-    # LONGEST FIRST, SO A SECRET THAT CONTAINS ANOTHER IS REMOVED WHOLE.
-    pattern = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
-    return re.sub(pattern, _REDACTED, cleaned, flags=re.IGNORECASE)
+    return _redact(folders.printable_line(str(text)), secrets)
 
 
 def describe_failure(label, response, secrets=()):
@@ -274,7 +320,7 @@ def describe_failure(label, response, secrets=()):
 
     - ``message`` -- one line giving the label, the status and the response body
     """
-    return f"{label} failed ({response.status_code}): {clean_text(response.text, secrets)}"
+    return f"{clean_text(label, secrets)} failed ({response.status_code}): {clean_text(response.text, secrets)}"
 
 
 def _failure_kind(error):
@@ -296,7 +342,8 @@ def send_cleanly(label, send):
     header value. The replacement has the same type, so callers can still
     tell a timeout from a refused connection. It is raised outside the
     `except` block, so the original is not chained to it and cannot appear
-    in a traceback.
+    in a traceback. A header that cannot be encoded, for example because a
+    token holds a curly quote, is replaced by a plain `RequestException`.
 
     **Key Arguments:**
 
@@ -316,8 +363,10 @@ def send_cleanly(label, send):
     try:
         return send()
     except requests.RequestException as error:
-        cleanError = type(error)(f"{label} failed: {_failure_kind(error)}")
-    raise cleanError
+        errorType, kind = type(error), _failure_kind(error)
+    except UnicodeEncodeError as error:
+        errorType, kind = requests.RequestException, _failure_kind(error)
+    raise errorType(f"{clean_text(label)} failed: {kind}")
 
 
 def _rate_limit_headers(response, secrets):
@@ -393,7 +442,7 @@ def request_with_retry(session, method, url, *, budget, announce=None, label=Non
     - ``response`` -- the `requests.Response` from the first success, or the last attempt
     """
     kwargs.setdefault("timeout", HTTP_TIMEOUT)
-    label = label or f"{method} {urlsplit(url).hostname}"
+    label = clean_text(label or f"{method} {urlsplit(url).hostname}", secrets)
     attempt = 0
     while True:
         attempt += 1

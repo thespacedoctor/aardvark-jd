@@ -90,6 +90,7 @@ Options:
 
 import contextlib
 import json
+import logging
 import os
 import re
 import sys
@@ -113,6 +114,7 @@ from aardvark_jd.connect_gdrive import connect_gdrive
 from aardvark_jd.connect_todoist import connect_todoist
 from aardvark_jd.craft_client import CraftApiError
 from aardvark_jd.craft_sync import craft_sync
+from aardvark_jd.dropbox_client import DropboxApiError
 from aardvark_jd.gdrive_client import GDriveApiError
 from aardvark_jd.gdrive_sync import gdrive_sync
 from aardvark_jd.initialiser import initialiser
@@ -137,6 +139,7 @@ CLEAR_ERRORS = (
     requests.RequestException,
     http_retry.BackoffBudgetExhausted,
     CraftApiError,
+    DropboxApiError,
     GDriveApiError,
     TodoistApiError,
 )
@@ -208,6 +211,12 @@ def main(arguments=None):
             defaultSettingsFile=True,
         )
         arguments, settings, log, dbConn = su.setup()
+
+    # `urllib3` LOGS THE URL PATH, AND SO THE CRAFT CONNECTION ID, AT `DEBUG` AND,
+    # FOR A MALFORMED RESPONSE HEADER, AT `WARNING`. THE DEFAULT LOGGING SETTINGS
+    # DISABLE ITS LOGGERS, BUT `disable_existing_loggers: false` DOES NOT. THIS
+    # FOLLOWS `setup()` SO THAT THE LOGGING SETTINGS CANNOT UNDO IT.
+    logging.getLogger("urllib3").setLevel(logging.ERROR)
 
     a = {}
     for arg, val in list(arguments.items()):
@@ -384,6 +393,8 @@ def main(arguments=None):
                 indexDbConn.close()
 
     except CLEAR_ERRORS as error:
+        # THE USER SEES ONE LINE, SO THE LOG KEEPS WHERE IT CAME FROM.
+        log.debug("the command failed", exc_info=True)
         # THE SAME FORK AS THE "NO SYSTEM" EXIT ABOVE, AND FOR THE SAME
         # REASON. THE NON-ZERO EXIT STAYS EITHER WAY: IT IS A SECONDARY
         # SIGNAL FOR SHELL USE, WHILE ALFRED READS STDOUT REGARDLESS.
