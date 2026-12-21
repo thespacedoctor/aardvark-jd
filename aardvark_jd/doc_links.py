@@ -21,6 +21,7 @@ import os
 import string
 import sys
 from pathlib import PurePosixPath
+from urllib.parse import parse_qs, urlsplit
 
 FINDER_LABEL = "📁 Finder"
 DROPBOX_LABEL = "🔗 Dropbox"
@@ -120,6 +121,29 @@ def hookmark_url(folderPath):
     parentB64 = base64.b64encode(parentHint.encode("utf-8")).decode("ascii")
     nameEncoded = _percent_encode_name(name)
     return f"hook://file/{_synthetic_id(absPath)}?p={parentB64}&n={nameEncoded}"
+
+
+def craft_folder_link_parts(url):
+    """
+    *the folder name and the space id that a Craft folder's deep link carries*
+
+    **Key Arguments:**
+
+    - ``url`` -- a link made by `CraftClient.folder_deep_link`, or `None`
+
+    **Return:**
+
+    - ``name``, ``spaceId`` -- each `None` if the link does not hold it
+
+    **Usage:**
+
+    ```python
+    from aardvark_jd import doc_links
+    name, spaceId = doc_links.craft_folder_link_parts(link["craft_url"])
+    ```
+    """
+    query = parse_qs(urlsplit(url or "").query)
+    return tuple((query.get(key) or [None])[0] for key in ("title", "spaceId"))
 
 
 def links_row(labelledUrls):

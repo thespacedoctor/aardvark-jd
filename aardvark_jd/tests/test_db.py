@@ -209,6 +209,46 @@ def test_migrate_schema_turns_a_half_finished_craft_move_round(tmp_path):
     conn.close()
 
 
+def _folder_ids(conn):
+    return {
+        (row["entity_type"], row["entity_key"]): row["craft_folder_id"]
+        for row in conn.execute("SELECT * FROM craft_links")
+    }
+
+
+def test_migrate_schema_prefers_the_newer_record_after_a_downgrade(tmp_path):
+    """*v7, back to v6, a rename there, and v7 again: both forms of the record exist for one ID*"""
+    conn = db.get_connection(str(tmp_path / "v6.db"))
+    db.initialise_schema(conn)
+    db.upsert_craft_link(conn, "id:next", "1", craftFolderId="stale")
+    db.upsert_craft_link(conn, "id:next", "2", craftFolderId="unrelated")
+    db.upsert_craft_link(conn, "id", "1", craftFolderId="new-1")
+    db.upsert_craft_link(conn, "id:previous", "1", craftFolderId="old-1")
+    db.set_meta(conn, "schema_version", "6")
+    expected = {("id", "1"): "old-1", ("id:next", "1"): "new-1", ("id:next", "2"): "unrelated"}
+
+    db.initialise_schema(conn)
+    assert _folder_ids(conn) == expected
+
+    # A SECOND RUN HAS NOTHING LEFT TO TURN ROUND
+    db.set_meta(conn, "schema_version", "6")
+    db.initialise_schema(conn)
+    assert _folder_ids(conn) == expected
+    conn.close()
+
+
+def test_finishing_a_craft_move_is_one_transaction(dbConn):
+    db.upsert_craft_link(dbConn, "category", "1", craftFolderId="old")
+    db.start_craft_folder_move(dbConn, "category", "1", newFolderId="new", newUrl="url-new")
+    dbConn.execute(
+        "CREATE TRIGGER fail BEFORE DELETE ON craft_links BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    )
+    with pytest.raises(sqlite3.DatabaseError):
+        db.finish_craft_folder_move(dbConn, "category", "1", newFolderId="new", newUrl="url-new")
+    assert not dbConn.in_transaction
+    assert _folder_ids(dbConn) == {("category", "1"): "old", ("category:next", "1"): "new"}
+
+
 def test_craft_link_round_trip(dbConn):
     assert db.get_craft_link(dbConn, "area", "1") is None
 

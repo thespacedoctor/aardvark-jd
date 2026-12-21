@@ -58,6 +58,8 @@ Renaming a folder moves everything nested inside it, so the paths recorded for t
 
 In Craft, which cannot rename a folder, the next sync makes a new folder and moves everything into it, including nested folders. It then deletes the old folder, but only after it has listed that folder again and found it empty. Links to the old Craft folder stop working. Links to the folders and documents inside it do not change. If the sync cannot finish the move, it warns you and keeps the original folder: see [If a mirror cannot use the new name](#if-a-mirror-cannot-use-the-new-name).
 
+Craft allows about 100 requests in a short window, and each folder that changes name needs up to 8 of them, plus a few for its index documents. If `repair_emoji` renames many folders, the Craft sync can take several of these windows. If it stops part-way, run `aardvark craft_sync` to continue.
+
 ### Fixing duplicate Craft folders from earlier emoji changes
 
 Earlier versions did not move the contents. After `set_emoji` or `repair_emoji` changed a name, the sync made a new set of empty folders in Craft and left your notes in the old ones. Aardvark does not find or fix these duplicates. To fix one by hand in Craft:
@@ -298,6 +300,8 @@ warning: gdrive: 'A11.10 cardiologist' was not renamed to 'A11.10 heart clinic',
 
 Rename or move the other item in that service, then run `aardvark craft_sync`. In Craft, the other folder can be an empty one that an interrupted sync left behind. If it is empty, you can delete it by hand.
 
+Craft has a second form of this problem. If two folders in the same place have the same name, aardvark sometimes cannot tell which one is its own. It then leaves both folders alone, does not sync anything inside them, and warns you. Rename or move the folder that is not aardvark's, then run `aardvark craft_sync`.
+
 You get a different warning if an old Craft folder could not be emptied, or if Google Drive or Todoist refused the new name. In that case, run `aardvark craft_sync` to try again. The next background sync also tries again. Until a Craft move is finished, the item stays linked to its old folder, and some of its contents can already be in the new one. Nothing is lost or copied.
 
 Three warnings need a different action from you:
@@ -307,6 +311,12 @@ Three warnings need a different action from you:
 - **Craft refused to delete an empty old folder:** the move is finished. Delete the old folder by hand in Craft.
 
 If more than one item has a problem, the warning gives the number of items and the message for the first one. An expired token, a rate limit, or a service that is down is not a problem with one item. It ends the sync for that service, and the warning says that the last sync failed.
+
+### Limits of a move in Craft
+
+- **A note added at the last moment can end up one level higher.** Aardvark deletes an old folder immediately after it finds the folder empty. If you add a note to that folder between the two steps, Craft puts the note in the parent folder. The note is not lost.
+- **A folder with the old name can be taken for the original.** Aardvark finds a folder by its Craft ID. If that ID no longer exists, it looks for one folder with the recorded name in the same place, because Craft can give a new folder a different ID. If you deleted the original and made another folder with exactly that name, aardvark uses your folder.
+- **Going back to an older version of aardvark clears the links between IDs and Craft.** The next sync finds the Craft folders again by name.
 
 ## Archiving an area, category or project
 
@@ -326,7 +336,8 @@ once a number is reused, the old and new occupants never collide inside the same
 
 Craft's API can neither move nor delete a folder or document, so archiving there is necessarily best-effort: aardvark
 drops a warning block into the folder's index document and prints a note that you'll need to delete the Craft folder
-by hand. There is no `unarchive` in this version - `archive` moves real folders and asks for confirmation before it
+by hand. If a sync had not finished moving that folder to a new name, the note names both folders: check both before you
+delete them. There is no `unarchive` in this version - `archive` moves real folders and asks for confirmation before it
 does (skip the prompt with `-y`/`--yes`).
 
 ## Command-Line Usage

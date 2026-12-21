@@ -416,10 +416,18 @@ def _migrate_to_v7(dbConn):
     to the old folder, and the new one is kept under `id:next`, until the move
     is finished - see `craft_rename`.
 
+    An ID can already have an `id:next` row, if this database was used with
+    v7, then with an older aardvark, and now with v7 again. The older aardvark
+    wrote its `id:previous` row later, so that one is kept.
+
     **Key Arguments:**
 
     - ``dbConn`` -- an open SQLite connection
     """
+    dbConn.execute(
+        "DELETE FROM craft_links WHERE entity_type = 'id:next' "
+        "AND entity_key IN (SELECT entity_key FROM craft_links WHERE entity_type = 'id:previous')"
+    )
     dbConn.execute(
         "UPDATE craft_links SET entity_type = 'id:next' WHERE entity_type = 'id' "
         "AND entity_key IN (SELECT entity_key FROM craft_links WHERE entity_type = 'id:previous')"
@@ -1027,7 +1035,7 @@ def finish_craft_folder_move(dbConn, entityType, entityKey, newFolderId, newUrl)
     """
     *link an entity to its new Craft folder, now that nothing is left in the old one*
 
-    Both changes land in one commit.
+    Both changes land in one commit, or neither does.
 
     **Key Arguments:**
 
@@ -1037,8 +1045,9 @@ def finish_craft_folder_move(dbConn, entityType, entityKey, newFolderId, newUrl)
     - ``newFolderId`` -- the Craft folder that now holds the contents
     - ``newUrl`` -- the new folder's deep link, or `None`
     """
-    _set_craft_folder(dbConn, entityType, entityKey, newFolderId, newUrl)
-    cancel_craft_folder_move(dbConn, entityType, entityKey)
+    with dbConn:
+        _set_craft_folder(dbConn, entityType, entityKey, newFolderId, newUrl)
+        _delete_craft_link(dbConn, f"{entityType}:next", entityKey)
 
 
 def cancel_craft_folder_move(dbConn, entityType, entityKey):
@@ -1051,10 +1060,13 @@ def cancel_craft_folder_move(dbConn, entityType, entityKey):
     - ``entityType`` -- the entity's type, e.g. `"category"`
     - ``entityKey`` -- the entity's key, unique within its type
     """
-    dbConn.execute(
-        "DELETE FROM craft_links WHERE entity_type = ? AND entity_key = ?", (f"{entityType}:next", entityKey),
-    )
-    dbConn.commit()
+    with dbConn:
+        _delete_craft_link(dbConn, f"{entityType}:next", entityKey)
+
+
+def _delete_craft_link(dbConn, linkType, entityKey):
+    """*delete one `craft_links` row. Does not commit*"""
+    dbConn.execute("DELETE FROM craft_links WHERE entity_type = ? AND entity_key = ?", (linkType, entityKey))
 
 
 def _set_craft_folder(dbConn, linkType, entityKey, folderId, url):
@@ -1555,6 +1567,28 @@ def delete_entity_links(dbConn, entityType, entityKey):
             f"DELETE FROM {table} WHERE entity_type IN (?, ?, ?) AND entity_key = ?",
             (entityType, f"{entityType}:index", f"{entityType}:next", str(entityKey)),
         )
+
+
+def delete_craft_system_folder_links_with_prefix(dbConn, keyPrefix):
+    """
+    *forget the Craft links of every system folder whose key starts with `keyPrefix`*
+
+    The companion of `delete_system_folders_with_prefix`: the next category
+    with this number has the same keys, and must not follow links into the
+    archived one.
+
+    Does not commit - see `delete_area`.
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    - ``keyPrefix`` -- the folder-key prefix, e.g. `"areas.11."`
+    """
+    dbConn.execute(
+        "DELETE FROM craft_links WHERE entity_type IN ('system_folder', 'system_folder:next') "
+        "AND substr(entity_key, 1, ?) = ?",
+        (len(keyPrefix), keyPrefix),
+    )
 
 
 def delete_dropbox_links_with_prefix(dbConn, pathPrefix):

@@ -143,6 +143,30 @@ by hand and run `aardvark craft_sync`.
 **What a fix needs.** A record of the intended rename, written before the folder is
 created, so that the next sync can recognize the folder as its own.
 
+## A Craft folder move has a short gap between the check and the delete
+
+**Status:** open. Raised during the review of the Craft folder moves (DY-2807).
+
+**What is wrong.** Craft deletes a folder even if it is not empty, and puts its contents in the parent folder. Aardvark lists the old folder, finds it empty, and then deletes it. A note that you add between those two steps ends up in the parent folder. It is not lost.
+
+**Why it was left.** The Craft API has no call that deletes a folder only if it is empty.
+
+## A Craft folder can be taken for the original by its name
+
+**Status:** open. Raised during the review of the Craft folder moves (DY-2807).
+
+**What is wrong.** Craft gives a new folder a different ID after its app syncs it. If the recorded ID no longer exists, the sync looks for the recorded name in the same place and the same space. If the original was deleted, and exactly one other folder there has the same name, the sync uses that folder. A later rename moves its contents too.
+
+**Why it was left.** Without the match by name, a folder that only has a new ID would look deleted, and its contents would be left behind. The sync does not match by name if two or more folders there have the name.
+
+## Going back to an older aardvark clears the Craft links of IDs
+
+**Status:** open. Raised during the review of the Craft folder moves (DY-2807).
+
+**What is wrong.** An older aardvark does not know the newer schema version of the index, so it runs all its migrations again. One of them deletes the Craft links of every ID. The next sync finds the folders again by name.
+
+**What a fix needs.** A check that stops an older aardvark when the index has a newer schema version.
+
 ## A refused Todoist description update ends the whole Todoist sync
 
 **Status:** open. Raised during the review of `aardvark rename` (DY-2804). If Todoist answers `403` to a description update that does not follow a refused rename, the sync stops there and the projects after it are not synced.

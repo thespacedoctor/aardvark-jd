@@ -24,18 +24,27 @@ Until then the entity has two folders, and what belongs below it can be in
 either. A folder in one of them is in its right place: it is neither copied
 nor moved on its own.
 
+Craft also re-keys a new folder once its app has synced it, so an id on record
+can be stale. The name on record finds the folder then, but only in the same
+space, and only if exactly one folder there has it. If two do, nothing says
+which one is ours, and `folder_unclear` leaves the entity out of this run.
+
 Author
 : David Young
 """
 
-from urllib.parse import parse_qs, urlsplit
+import collections
 
-from aardvark_jd import db, folders, http_retry, link_claims
+from aardvark_jd import db, doc_links, folders, http_retry, link_claims
 from aardvark_jd.craft_client import CraftApiError
 
 
 # AN UNFINISHED MOVE IS PICKED UP BY THE NEXT SYNC, UNLIKE A NAME THAT IS TAKEN.
 _TRY_AGAIN = "run `aardvark craft_sync` to try again"
+
+
+class folder_unclear(Exception):
+    """*it cannot be said which live folder is an entity's own, so this run must leave it and its links alone*"""
 
 
 class craft_rename(object):
@@ -49,7 +58,7 @@ class craft_rename(object):
     - ``client`` -- an open `CraftClient`
 
     The live space is listed on construction, into two indexes that are kept
-    up to date from then on: ``folderIndex``, `{(parentFolderId, name): folderId}`,
+    up to date from then on: ``folderIndex``, `{(parentFolderId, name): [folderId, ...]}`,
     and ``folderPlaces``, `{folderId: (parentFolderId, name)}`.
 
     **Usage:**
@@ -67,6 +76,8 @@ class craft_rename(object):
         self.client = client
         self.folderIndex = {}
         self.folderPlaces = {}
+        # EACH FOLDER AS THE LATEST LISTING GAVE IT
+        self.liveFolders = {}
         # BOTH FOLDERS OF EVERY MOVE THIS RUN COULD NOT FINISH, EACH POINTING AT THE OTHER.
         self.otherHalves = {}
         self.foldersCreated = 0
@@ -87,13 +98,18 @@ class craft_rename(object):
         **Return:**
 
         - ``folderId`` -- the folder's id, or `None` if the entity has no linked folder in `parentFolderId` and needs the ordinary match-by-name-or-create
+
+        **Raises:**
+
+        - ``folder_unclear`` -- if the entity must be left out of this run
         """
         folderId = self._find_linked(entityType, entityKey, entityType, parentFolderId)
         nextFolderId = self._find_linked(f"{entityType}:next", entityKey, entityType, parentFolderId)
         if nextFolderId in (None, folderId):
-            # THE NEW FOLDER WAS DELETED OR MOVED AWAY BY HAND. FORGET IT, SO THAT
-            # A FOLDER THAT LATER GETS ITS NAME IS NEVER TAKEN FOR IT.
-            db.cancel_craft_folder_move(self.dbConn, entityType, entityKey)
+            if db.get_craft_link(self.dbConn, f"{entityType}:next", entityKey) is not None:
+                # THE NEW FOLDER WAS DELETED OR MOVED AWAY BY HAND. FORGET IT, SO THAT
+                # A FOLDER THAT LATER GETS ITS NAME IS NEVER TAKEN FOR IT.
+                db.cancel_craft_folder_move(self.dbConn, entityType, entityKey)
         else:
             # ONLY ONE MOVE IS TRACKED PER ENTITY, SO A SECOND RENAME WAITS FOR THE FIRST
             folderId, isFinished = self._move(entityType, entityKey, folderId, nextFolderId)
@@ -108,7 +124,7 @@ class craft_rename(object):
         if currentName == name:
             return folderId
 
-        if self._folder_named(parentFolderId, name) is not None:
+        if self._folders_named(parentFolderId, name):
             # THIS CAN BE OUR OWN FOLDER, IF A SYNC WAS KILLED BETWEEN CREATING
             # IT AND RECORDING IT. NOTHING PROVES THAT, SO IT IS NEVER ADOPTED.
             self.warnings.append(
@@ -142,7 +158,7 @@ class craft_rename(object):
         """
         folderId = self.client.create_folder(name, parentFolderId=parentFolderId)
         self.foldersCreated += 1
-        self.folderIndex[(parentFolderId, name)] = folderId
+        self.folderIndex[(parentFolderId, name)].append(folderId)
         self.folderPlaces[folderId] = (parentFolderId, name)
         return folderId
 
@@ -163,8 +179,12 @@ class craft_rename(object):
         **Return:**
 
         - ``folderId`` -- the folder's id, or `None`
+
+        **Raises:**
+
+        - ``folder_unclear`` -- if two or more folders there have the name
         """
-        folderId = self._folder_named(parentFolderId, name)
+        folderId = self._only_folder(self._folders_named(parentFolderId, name), name)
         if folderId is None or link_claims.is_claimed_by_another(
             self.dbConn, "craft", folderId, entityType, entityKey,
         ):
@@ -178,7 +198,8 @@ class craft_rename(object):
         Craft gives a folder a different permanent id once the app first
         syncs it, so a stored id can be stale while the folder is still
         there. The name recorded in the row's deep link finds it then,
-        unless the folder with that name belongs to another entity.
+        unless the folder with that name belongs to another entity, or the
+        link was made in another space.
 
         **Key Arguments:**
 
@@ -197,19 +218,32 @@ class craft_rename(object):
         folderId = link["craft_folder_id"]
         if folderId in self.folderPlaces:
             return folderId if self.folderPlaces[folderId][0] in self._halves(parentFolderId) else None
-        recordedNames = parse_qs(urlsplit(link["craft_url"] or "").query).get("title") or [None]
-        return self.find_by_name(entityType, entityKey, parentFolderId, recordedNames[0])
+        recordedName, recordedSpaceId = doc_links.craft_folder_link_parts(link["craft_url"])
+        if recordedSpaceId and self.client.space_id() not in (None, recordedSpaceId):
+            return None
+        return self.find_by_name(entityType, entityKey, parentFolderId, recordedName)
 
     def _halves(self, folderId):
         """*a folder, and the other folder of its move if this run could not finish it*"""
         return [folderId, self.otherHalves[folderId]] if folderId in self.otherHalves else [folderId]
 
-    def _folder_named(self, parentFolderId, name):
-        """*the id of the folder with this place and name, or `None`*"""
-        for parentId in self._halves(parentFolderId):
-            if (parentId, name) in self.folderIndex:
-                return self.folderIndex[(parentId, name)]
-        return None
+    def _folders_named(self, parentFolderId, name):
+        """*the ids of every folder with this place and name*"""
+        return [
+            folderId for parentId in self._halves(parentFolderId)
+            for folderId in self.folderIndex.get((parentId, name), [])
+        ]
+
+    @staticmethod
+    def _only_folder(folderIds, name):
+        """*the one id in a list, or `None` if it is empty. Raises `folder_unclear` if there are more*"""
+        if len(folderIds) > 1:
+            raise folder_unclear(
+                f"'{folders.short_name(name)}' was not synced, because {len(folderIds)} folders there have that "
+                "name and aardvark cannot tell which one is its own - rename or move the others, then run "
+                "`aardvark craft_sync`"
+            )
+        return folderIds[0] if folderIds else None
 
     def _move(self, entityType, entityKey, oldFolderId, newFolderId):
         """
@@ -250,11 +284,16 @@ class craft_rename(object):
                 )
 
         if oldFolderId is not None:
-            newPlace = self.folderPlaces[newFolderId]
+            oldName, newPlace = self._name_of(oldFolderId), self.folderPlaces[newFolderId]
             problem = self._empty_into(oldFolderId, newFolderId)
             newFolderId = self._relisted(newFolderId, newPlace)
+            if oldFolderId not in self.folderPlaces:
+                raise folder_unclear(
+                    f"the old folder '{oldName}' disappeared from Craft while its contents were being moved - "
+                    f"{_TRY_AGAIN}"
+                )
             if problem:
-                self.warnings.append(f"the old folder '{self._name_of(oldFolderId)}' was kept, because {problem}")
+                self.warnings.append(f"the old folder '{oldName}' was kept, because {problem}")
                 self.otherHalves.update({oldFolderId: newFolderId, newFolderId: oldFolderId})
                 return oldFolderId, False
             self._delete_emptied(oldFolderId)
@@ -304,11 +343,12 @@ class craft_rename(object):
         """
         if folderId in self.folderPlaces:
             return folderId
-        if place not in self.folderIndex:
+        listedId = self._only_folder(self.folderIndex.get(place, []), place[1])
+        if listedId is None:
             # THE FOLDERS MOVED INTO IT CANNOT BE SEEN EITHER, AND WOULD BE CREATED
             # AGAIN. ENDING THE SYNC HERE LEAVES BOTH LINKS FOR THE NEXT ONE.
             raise CraftApiError("craft API GET /folders no longer lists the folder that is being filled")
-        return self.folderIndex[place]
+        return listedId
 
     def _delete_emptied(self, folderId):
         """
@@ -329,9 +369,9 @@ class craft_rename(object):
                     f"delete it by hand in Craft: {http_retry.shorten(error)}"
                 )
                 return
-        place = self.folderPlaces.pop(folderId)
-        if self.folderIndex.get(place) == folderId:
-            del self.folderIndex[place]
+        place = self.folderPlaces.pop(folderId, None)
+        if folderId in self.folderIndex.get(place, []):
+            self.folderIndex[place].remove(folderId)
 
     @staticmethod
     def _raise_unless_refused(error):
@@ -366,15 +406,21 @@ class craft_rename(object):
         """
         *move every document and subfolder from one folder into another*
 
+        What to move comes from the latest listing, which saves a call or two.
+        It can be out of date: `_is_empty` lists the folder again, and finds
+        whatever this missed.
+
         **Key Arguments:**
 
         - ``oldFolderId`` -- the folder to empty
         - ``newFolderId`` -- the folder to fill
         """
-        documentIds = [document["id"] for document in self.client.folder_documents(oldFolderId)]
-        if documentIds:
-            self.client.move_documents(documentIds, newFolderId)
-        subfolderIds = [folder["id"] for folder in (self._live_folder(oldFolderId) or {}).get("folders") or []]
+        oldFolder = self.liveFolders.get(oldFolderId) or {}
+        if oldFolder.get("documentCount") != 0:
+            documentIds = [document["id"] for document in self.client.folder_documents(oldFolderId)]
+            if documentIds:
+                self.client.move_documents(documentIds, newFolderId)
+        subfolderIds = [folder["id"] for folder in oldFolder.get("folders") or []]
         if subfolderIds:
             self.client.move_folders(subfolderIds, newFolderId)
 
@@ -400,35 +446,25 @@ class craft_rename(object):
 
         - ``isEmpty`` -- `True` if the folder is listed and holds no document and no subfolder
         """
-        folder = self._live_folder(folderId)
+        self._list_live_folders()
+        folder = self.liveFolders.get(folderId)
         if folder is None or folder.get("folders") or folder.get("documentCount") != 0:
             return False
         return not self.client.folder_documents(folderId)
 
-    def _live_folder(self, folderId):
-        """*one folder's entry in a fresh listing of the whole space, or `None`*"""
-        return self._list_live_folders().get(folderId)
-
     def _list_live_folders(self):
-        """
-        *list every folder in the space, and rebuild the live-space indexes from the answer*
-
-        **Return:**
-
-        - ``items`` -- `{folderId: item}`, each item as `CraftClient.list_folders` gives it
-        """
-        items, folderIndex, folderPlaces = {}, {}, {}
+        """*list every folder in the space, and rebuild the live-space indexes from the answer*"""
+        liveFolders, folderIndex, folderPlaces = {}, collections.defaultdict(list), {}
 
         def index_level(level, parentFolderId):
             for item in level:
-                items[item["id"]] = item
-                folderIndex[(parentFolderId, item["name"])] = item["id"]
+                liveFolders[item["id"]] = item
+                folderIndex[(parentFolderId, item["name"])].append(item["id"])
                 folderPlaces[item["id"]] = (parentFolderId, item["name"])
                 index_level(item.get("folders") or [], item["id"])
 
         index_level(self.client.list_folders(), None)
-        self.folderIndex, self.folderPlaces = folderIndex, folderPlaces
-        return items
+        self.liveFolders, self.folderIndex, self.folderPlaces = liveFolders, folderIndex, folderPlaces
 
     def _name_of(self, folderId):
         """*a folder's current name, for a message*"""

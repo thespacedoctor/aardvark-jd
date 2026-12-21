@@ -9,6 +9,8 @@ g
 - **ENHANCEMENT:** the stored reason for a failed or incomplete sync is now short. It gives the number of items and the first message, and cuts long API responses.
 - **ENHANCEMENT:** changing `system.name` in the settings file now renames the system's root Todoist project and root Google Drive folder at the next sync, instead of creating a second one. Todoist needs one sync with this version first, to record its root project.
 - **FIXED:** when `set_emoji` or `repair_emoji` changes the name of an area, category or system folder, Craft sync now moves its contents to the new name instead of making empty copies. Until a Craft move is finished, the item stays linked to its original folder.
+- **FIXED:** Craft sync no longer picks one of several folders with the same name, or follows a recorded name into another Craft space. It leaves the folders alone and warns.
+- **FIXED:** `archive` names both Craft folders if a move between them is not finished, and forgets the Craft links of the archived system folders.
 - **FIXED:** a Todoist project is linked as soon as it is created, so a sync that fails straight afterwards no longer leads to a second project when the item is renamed.
 - **FIXED:** a sync no longer adopts a Google Drive folder, Todoist project or Craft ID folder by name if it is already linked to another item. It also ignores archived and deleted Todoist projects.
 - **FIXED:** `archive` forgets the cached Dropbox links of the archived folder only. A `_` or `%` in the folder name could also match its neighbors.

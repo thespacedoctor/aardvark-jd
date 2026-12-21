@@ -29,7 +29,7 @@ import collections
 
 from aardvark_jd import db, doc_links, dropbox_client, folders, http_retry, paths
 from aardvark_jd.craft_client import CraftApiError, CraftClient
-from aardvark_jd.craft_rename import craft_rename
+from aardvark_jd.craft_rename import craft_rename, folder_unclear
 from aardvark_jd.dropbox_client import DropboxClient
 
 _ROOT_FOLDER_KEYS = ("root.inbox", "root.projects", "root.areas", "root.resources", "root.archive")
@@ -175,8 +175,10 @@ class craft_sync(object):
         **Key Arguments:**
 
         - ``domain`` -- `projects`, `areas` or `resources`
-        - ``domainRootFolderId`` -- the domain's root Craft folder id
+        - ``domainRootFolderId`` -- the domain's root Craft folder id, or `None` to leave the whole domain alone
         """
+        if domainRootFolderId is None:
+            return
         areaChildren = []
         for area in db.list_areas(self.dbConn, domain):
             areaName = folders.display_name(area["folder_name"])
@@ -184,6 +186,8 @@ class craft_sync(object):
                 "area", str(area["area_id"]), areaName, parentFolderId=domainRootFolderId,
             )
             areaChildren.append((None, areaName, area["description"], areaUrl))
+            if areaFolderId is None:
+                continue
 
             categoryChildren = []
             for category in db.list_categories(self.dbConn, domain, areaId=area["area_id"]):
@@ -192,6 +196,8 @@ class craft_sync(object):
                     "category", str(category["category_id"]), categoryName, parentFolderId=areaFolderId,
                 )
                 categoryChildren.append((None, categoryName, category["description"], categoryUrl))
+                if categoryFolderId is None:
+                    continue
 
                 idChildren = []
                 for idRow in db.list_ids(self.dbConn, domain, category["category_id"]):
@@ -200,12 +206,14 @@ class craft_sync(object):
                     idFolderId, idUrl = self._ensure_folder(
                         "id", idKey, idName, parentFolderId=categoryFolderId,
                     )
+                    idChildren.append((None, idName, idRow["description"], idUrl))
+                    if idFolderId is None:
+                        continue
                     documentId, _docUrl = self._ensure_document("id:index", idKey, idName, idFolderId)
                     self._write_link_row(
                         "id:index", idKey, _DocumentRef(documentId, idName, idFolderId),
                         idRow["folder_path"], todoistEntityType="id",
                     )
-                    idChildren.append((None, idName, idRow["description"], idUrl))
 
                 # A CATEGORY HAS NO SEPARATE `<X>_system` FOLDER OF ITS OWN - ITS TEN
                 # RESERVED SUBFOLDERS (INCLUDING `.00_index`, THE CATEGORY'S INDEX) SIT
@@ -265,11 +273,16 @@ class craft_sync(object):
 
         **Return:**
 
-        - ``folderId``, ``url`` -- the linked Craft folder's id and deep link
+        - ``folderId``, ``url`` -- the linked Craft folder's id and deep link. The id is `None` if it is not clear which folder is the entity's own: its links are kept, and nothing below it may be synced in this run.
         """
-        folderId = self.renamer.linked_folder(entityType, entityKey, name, parentFolderId)
-        if folderId is None:
-            folderId = self.renamer.find_by_name(entityType, entityKey, parentFolderId, name)
+        try:
+            folderId = self.renamer.linked_folder(entityType, entityKey, name, parentFolderId)
+            if folderId is None:
+                folderId = self.renamer.find_by_name(entityType, entityKey, parentFolderId, name)
+        except folder_unclear as error:
+            self.renamer.warnings.append(str(error))
+            link = db.get_craft_link(self.dbConn, entityType, entityKey)
+            return None, link["craft_url"] if link else None
         if folderId is None:
             folderId = self.renamer.create_folder(name, parentFolderId)
 
@@ -599,7 +612,8 @@ class craft_sync(object):
         systemFolderId, _url = self._ensure_folder(
             "system_folder", systemFolderKey, name, parentFolderId=parentFolderId,
         )
-        self._sync_reserved_subfolders(reservedKeyPrefix, systemFolderId, indexChildren)
+        if systemFolderId is not None:
+            self._sync_reserved_subfolders(reservedKeyPrefix, systemFolderId, indexChildren)
 
     def _sync_reserved_subfolders(self, keyPrefix, containingFolderId, indexChildren):
         """

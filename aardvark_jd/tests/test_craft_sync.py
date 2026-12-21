@@ -57,6 +57,7 @@ class FakeCraftClient(object):
         self._documentContent = {}
         self.listFolderCalls = 0
         self.listDocumentCalls = 0
+        self.spaceId = "space-1"
 
     def _next_id(self, prefix):
         self._counter += 1
@@ -77,8 +78,11 @@ class FakeCraftClient(object):
 
         return children_of(None)
 
+    def space_id(self):
+        return self.spaceId
+
     def folder_deep_link(self, folderId, title):
-        return f"craftdocs://openfolder?folderId={folderId}&spaceId=space-1&title={title}"
+        return f"craftdocs://openfolder?folderId={folderId}&spaceId={self.spaceId}&title={title}"
 
     def create_folder(self, name, parentFolderId=None):
         folderId = self._next_id("folder")
