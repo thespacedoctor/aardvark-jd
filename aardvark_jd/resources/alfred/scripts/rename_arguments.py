@@ -18,7 +18,7 @@ BACK_LABEL = "Choose something else to rename"
 
 def main():
     query = sys.argv[1] if len(sys.argv) > 1 else ""
-    step = rows.title_only_items(query, BACK_LABEL, currentTitle=os.environ.get("current_title"))
+    step = rows.title_only_items(query, BACK_LABEL, currentTitle=os.environ.get("current_title") or "")
     json.dump({"items": step}, sys.stdout)
 
 

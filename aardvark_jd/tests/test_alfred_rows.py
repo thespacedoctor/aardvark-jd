@@ -1,3 +1,5 @@
+import pytest
+
 from aardvark_jd.alfred import rows
 
 PARSED = {"title": "Aadvark notes", "description": "everything about them"}
@@ -306,7 +308,17 @@ def test_the_empty_rename_step_shows_the_current_title_and_can_put_it_in_the_fie
     # TO FILL THE FIELD INSTEAD OF MOVING ON.
     assert items[0]["valid"] is False
     assert items[0]["autocomplete"] == "Cardiologist"
-    assert items[1]["variables"]["action"] == "back"
+
+
+@pytest.mark.parametrize("query", ["", "   ", None])
+def test_an_empty_rename_step_says_the_title_is_empty_between_the_current_title_and_the_way_back(query):
+    items = rows.title_only_items(query, "Choose something else to rename", currentTitle="Cardiologist")
+
+    assert [item["title"] for item in items] == [
+        "Current title: Cardiologist", "the new title is empty", "Choose something else to rename",
+    ]
+    assert items[1]["valid"] is False
+    assert "Type a title" in items[1]["subtitle"]
 
 
 def test_a_typed_rename_step_leads_with_the_whole_input_and_keeps_the_current_title_visible():

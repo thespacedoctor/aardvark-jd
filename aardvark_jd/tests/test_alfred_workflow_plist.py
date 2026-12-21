@@ -222,6 +222,10 @@ def _object_for(scriptfile):
     return next(e for e in _objects() if e.get("config", {}).get("scriptfile") == f"scripts/{scriptfile}")
 
 
+def _destinations(uid, outputUid):
+    return [e["destinationuid"] for e in _edges(uid) if e.get("sourceoutputuid") == outputUid]
+
+
 def _sources_of(uid):
     return {source for source, edges in _plist()["connections"].items() if uid in {e["destinationuid"] for e in edges}}
 
@@ -238,8 +242,35 @@ def test_the_rename_script_runs_only_from_the_confirmation_screen():
     assert _sources_of(gateUid) == {_object_for("rename_confirm.sh")["uid"]}
 
 
+def test_the_router_and_the_back_row_both_lead_to_the_rename_pick():
+    pickUid = _object_for("rename_reference.sh")["uid"]
+    router = _command_router()
+    [renameOutput] = [c["uid"] for c in router["config"]["conditions"] if c["matchstring"] == "rename"]
+    [stepEdge] = _edges(_object_for("rename_arguments.sh")["uid"])
+    backGate = next(e for e in _conditionals() if e["uid"] == stepEdge["destinationuid"])
+    [backOutput] = [c["uid"] for c in backGate["config"]["conditions"] if c["matchstring"] == "back"]
+
+    assert _destinations(router["uid"], renameOutput) == [pickUid]
+    assert _destinations(backGate["uid"], backOutput) == [pickUid]
+
+
+def test_the_rename_success_screen_uses_the_shared_success_router():
+    """*the same router `add_id` uses, whose outputs run the reveal and the handoff*"""
+    [renameEdge] = _edges(_object_for("rename_success.sh")["uid"])
+    [addIdEdge] = _edges(_object_for("add_id_success.sh")["uid"])
+
+    assert renameEdge["destinationuid"] == addIdEdge["destinationuid"]
+
+
 def test_the_rename_title_step_runs_on_an_empty_field_and_accepts_typing():
-    """*Alfred's "No Argument" mode drops a Script Filter once anything is typed*"""
+    """
+    *the title step is set to "Argument Optional"*
+
+    Source: `.scratch/alfred-workflow/research/01-alfred-workflow-authoring.md`,
+    section 4.4. It quotes Alfred's docs that a "No Argument" Script Filter
+    is dropped once anything is typed, and infers that `1` means "Argument
+    Optional". Neither is verified in Alfred for this step.
+    """
     config = _object_for("rename_arguments.sh")["config"]
 
     assert config["argumenttype"] == ARGUMENT_OPTIONAL

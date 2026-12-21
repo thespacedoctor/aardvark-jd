@@ -18,6 +18,9 @@ import os
 from aardvark_jd import codes, db, folders, spell_check
 
 
+# SHARED WITH THE ALFRED TITLE STEP, WHICH REFUSES AN EMPTY TITLE ITSELF.
+EMPTY_TITLE_MESSAGE = "the new title is empty"
+
 # THE LONGEST SINGLE FOLDER NAME macOS AND LINUX FILESYSTEMS STORE, IN BYTES.
 _MAX_FOLDER_NAME_BYTES = 255
 
@@ -122,7 +125,7 @@ class rename(object):
         - ``title`` -- the title to check
         """
         if not title.strip():
-            raise ValueError("the new title is empty")
+            raise ValueError(EMPTY_TITLE_MESSAGE)
         if "/" in title:
             raise ValueError(f"the new title {title!r} contains '/', which a folder name cannot hold")
         if any(folders.is_unprintable(character) for character in title):

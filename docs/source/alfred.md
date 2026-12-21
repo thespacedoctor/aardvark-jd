@@ -74,11 +74,11 @@ If a create step cannot run - the `aardvark` command is missing, or it returns n
 ### Renaming an ID or project
 
 1. **Choose `rename`** in the `av` list, then choose the ID or project.
-2. **Type the new title.** The whole field is the title, commas included. The field starts empty, and a **Current title** row shows the title that the ID has now. Press ↩ or ⇥ on that row to put the current title in the field and edit it.
+2. **Type the new title.** The whole field is the title, commas included. A **Current title** row shows the title that the ID has now. The field should start empty, and ↩ or ⇥ on the **Current title** row should put that title in the field to edit. **Note:** these two behaviors are not yet verified in Alfred.
 3. **Confirm.** ↩ on **Rename as typed** renames the folder and updates the index. Nothing changes before this step. Spelling corrections appear here as extra rows, as they do for `add_id`.
 4. **The success screen** shows the ID with its new title. You can reveal the folder, open a terminal tab there, or open Todoist, Google Drive or Dropbox. It has no Craft row, because the background sync may replace the Craft folder, and the old link then stops working.
 
-If aardvark refuses the title, the last screen shows the reason as one row, and nothing is renamed. This happens when the title contains `/` or a control character, or is too long. An empty title never reaches the confirmation screen. For what happens in each mirror, see [Renaming an ID or project in the quickstart](quickstart.md#renaming-an-id-or-project).
+If aardvark refuses the title, the last screen shows the reason as one row, and nothing is renamed. This happens when the title contains `/` or a control character, or is too long. While the field is empty, the title step itself shows the reason, "the new title is empty", and you cannot continue. For what happens in each mirror, see [Renaming an ID or project in the quickstart](quickstart.md#renaming-an-id-or-project).
 
 ## Configuration
 

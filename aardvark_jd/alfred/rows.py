@@ -21,6 +21,7 @@ Author
 
 from aardvark_jd import spell_check
 from aardvark_jd.alfred import items, parse
+from aardvark_jd.rename import EMPTY_TITLE_MESSAGE
 
 CREATE_ROW_TITLE = "Create as typed"
 RENAME_ROW_TITLE = "Rename as typed"
@@ -137,6 +138,15 @@ def _current_title_row(currentTitle):
     }
 
 
+def _empty_title_row():
+    """*the CLI's refusal of an empty title, shown before there is anything to confirm*"""
+    return {
+        "title": EMPTY_TITLE_MESSAGE,
+        "subtitle": "Type a title to carry on",
+        "valid": False,
+    }
+
+
 def title_only_items(query, backLabel, currentTitle=None):
     """
     *the argument step for a command that takes a title and nothing else*
@@ -146,6 +156,9 @@ def title_only_items(query, backLabel, currentTitle=None):
     no comma split. The back row behaves exactly as in `argument_items`:
     it leads while the field is empty and steps aside once there is
     something to lose.
+
+    `rename` passes `currentTitle`, which adds the current title above the
+    back row and, while the field is empty, the CLI's own refusal.
 
     **Key Arguments:**
 
@@ -164,12 +177,12 @@ def title_only_items(query, backLabel, currentTitle=None):
     step = rows.title_only_items(query, "Choose a different template")
     ```
     """
-    lowerRows = [back_row(backLabel)]
-    if currentTitle:
-        lowerRows = [_current_title_row(currentTitle), *lowerRows]
+    back = back_row(backLabel)
+    currentRows = [_current_title_row(currentTitle)] if currentTitle else []
     title = (query or "").strip()
     if not title:
-        return lowerRows
+        refusalRows = [_empty_title_row()] if currentTitle is not None else []
+        return [*currentRows, *refusalRows, back]
 
     return [
         {
@@ -179,7 +192,8 @@ def title_only_items(query, backLabel, currentTitle=None):
             "valid": True,
             "variables": {"action": "confirm", "title": title, "description": ""},
         },
-        *lowerRows,
+        *currentRows,
+        back,
     ]
 
 

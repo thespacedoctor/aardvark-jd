@@ -153,7 +153,7 @@ The correction rows are the whole of the spell-check surface. There is no spell-
 | `add_category` | area | `title, description` | yes | yes | |
 | `add_id` | category | `title, description` | no | yes | The flow ticket 06 prototyped |
 | `add_project` | project category | **title only** | no | yes | Template pick as a list step before the title. See the note below. |
-| `rename` | ID or project, reserved IDs left out | **title only** | no | yes | A row on the title step shows the current title. The confirmation reads "Rename as typed", and the success surface has no Craft row. See the note below. |
+| `rename` | ID or project, reserved IDs left out | **title only** | no | yes | A row on the title step shows the current title, and an empty field shows the CLI's "the new title is empty". Not yet verified in Alfred: that the field starts empty, and that Return or Tab on the current title fills it. The confirmation reads "Rename as typed", and the success surface has no Craft row. See the note below. |
 | `archive` | any entity | — | — | yes | Invoked with `-y`; the confirmation screen replaces the CLI prompt |
 | `set_emoji` | any entity | — | yes | yes | Reference pick plus the emoji step |
 | `craft_sync` | — | — | — | no | Command row, fires, notifies |
@@ -163,7 +163,7 @@ The correction rows are the whole of the spell-check surface. There is no spell-
 
 **`add_project` takes no description.** Its docopt line is `add_project <category> <projectTitle> [-t <templateName>]` — one positional after the category. Ticket 06's handoff described it as "`title, description` plus a template step", which is wrong against the CLI. Its argument step is a plain title field with no comma split.
 
-**`rename` starts with an empty title field.** Alfred's documentation does not say whether the `arg` of one step fills the text field of the next, so the pick passes an empty `arg` and the title step shows a **Current title** row. That row is `valid: false` with an `autocomplete` value, which Alfred documents as filling the field on Return. This has not been tested in Alfred. The success surface leaves Craft out because the background sync may replace the Craft folder.
+**`rename` starts with an empty title field.** Alfred's documentation does not say whether the `arg` of one step fills the text field of the next, so the pick passes an empty `arg` and the title step shows a **Current title** row. That row is `valid: false` with an `autocomplete` value, which Alfred documents as filling the field on Return. Neither the empty field nor the fill has been tested in Alfred. While the field is empty, an inert row below **Current title** carries the CLI's own refusal, because an empty title never reaches the CLI. The success surface leaves Craft out because the background sync may replace the Craft folder.
 
 **`repair_emoji` gets a confirmation and the three syncs do not.** A sync is idempotent and repairable; `repair_emoji` renames folders on disk, and it is the one command here where a mis-fire is expensive. This also keeps the confirmation screen a consistent signal: it appears exactly when something on disk changes.
 
