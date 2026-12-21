@@ -79,14 +79,15 @@ class TodoistClient(object):
 
         - ``payload`` -- the parsed JSON response body
         """
+        label = f"todoist API {method} {path}"
+        secrets = (self.apiToken,)
         response = http_retry.request_with_retry(
             self._session, method, f"{self._API_URL}{path}",
-            budget=self._budget, announce=self._announce, **kwargs
+            budget=self._budget, announce=self._announce, label=label, secrets=secrets, **kwargs
         )
         if not response.ok:
             raise TodoistApiError(
-                f"todoist API {method} {path} failed ({response.status_code}): {response.text}",
-                statusCode=response.status_code,
+                http_retry.describe_failure(label, response, secrets), statusCode=response.status_code,
             )
         if not response.content:
             return {}

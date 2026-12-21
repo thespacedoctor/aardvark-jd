@@ -29,6 +29,13 @@ have saved.
   run abandons after a bounded total rather than backing off for the sum
   of every request's worst case.
 
+It is also where error text is made safe to log, store and print. The Craft
+API URL contains the connection ID, which is half of a secret, and a service
+can repeat a credential or send control characters in a response. So no
+message quotes a URL or a `requests` error: `send_cleanly` raises an error
+that names the request by its label, and `describe_failure` cleans a quoted
+response body.
+
 A `RunBudget` covers **one invocation**, not one mirror.
 `background_sync.run_mirrors` builds a single budget and threads it
 through all three engines, so a command's total backoff is bounded at
@@ -50,9 +57,13 @@ Author
 
 import logging
 import random
+import re
 import time
+from urllib.parse import quote, unquote, urlsplit
 
 import requests
+
+from aardvark_jd import folders
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +101,14 @@ _ITEM_ERROR_STATUS = frozenset({400, 404})
 # THE MOST OF AN ERROR MESSAGE A WARNING OR A DRIFT MARKER KEEPS. THE METHOD,
 # PATH AND STATUS COME FIRST, SO WHAT IS CUT IS THE TAIL OF THE RESPONSE BODY.
 _ERROR_TEXT_LIMIT = 300
+
+# WHAT REPLACES A SECRET. `background_sync.classify_failure` READS MESSAGES, SO
+# THIS MUST NOT HOLD A WORD IT LOOKS FOR, SUCH AS "token" OR "connection".
+_REDACTED = "[redacted]"
+
+# THE RESPONSE HEADERS THAT EXPLAIN A RATE LIMIT, E.G. `Retry-After`,
+# `RateLimit-Reset` AND `X-RateLimit-Remaining`.
+_RATE_LIMIT_HEADER = re.compile(r"retry-after|rate-?limit", re.IGNORECASE)
 
 # INDIRECTION SO TESTS CAN RUN THE RETRY LOOP DETERMINISTICALLY.
 _sleep = time.sleep
@@ -215,6 +234,101 @@ def shorten(error):
     return text if len(text) <= _ERROR_TEXT_LIMIT else text[:_ERROR_TEXT_LIMIT] + "..."
 
 
+def clean_text(text, secrets=()):
+    """
+    *text from a remote service on one line, without control characters or any of the given secrets*
+
+    **Key Arguments:**
+
+    - ``text`` -- the untrusted text
+    - ``secrets`` -- strings to remove, in any letter case and also in their URL-encoded and decoded forms. Empty ones are ignored.
+
+    **Return:**
+
+    - ``cleaned`` -- the text, with each secret replaced by a fixed placeholder
+    """
+    cleaned = folders.printable_line(str(text))
+    forms = {
+        folders.printable_line(form)
+        for secret in secrets if secret
+        for form in (secret, quote(secret, safe=""), unquote(secret))
+    } - {""}
+    if not forms:
+        return cleaned
+    # LONGEST FIRST, SO A SECRET THAT CONTAINS ANOTHER IS REMOVED WHOLE.
+    pattern = "|".join(re.escape(form) for form in sorted(forms, key=len, reverse=True))
+    return re.sub(pattern, _REDACTED, cleaned, flags=re.IGNORECASE)
+
+
+def describe_failure(label, response, secrets=()):
+    """
+    *the message for an unsuccessful response, with the quoted body cleaned*
+
+    **Key Arguments:**
+
+    - ``label`` -- the service and request, e.g. `"craft API GET /folders"`
+    - ``response`` -- the unsuccessful `requests.Response`
+    - ``secrets`` -- strings that must not appear in the message, see `clean_text`
+
+    **Return:**
+
+    - ``message`` -- one line giving the label, the status and the response body
+    """
+    return f"{label} failed ({response.status_code}): {clean_text(response.text, secrets)}"
+
+
+def _failure_kind(error):
+    """*what went wrong with a request that got no response, without quoting the error itself*"""
+    if isinstance(error, requests.Timeout):
+        kind = "timed out"
+    elif isinstance(error, (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)):
+        kind = "connection error"
+    else:
+        kind = "the request could not be completed"
+    return f"{kind} ({type(error).__name__})"
+
+
+def send_cleanly(label, send):
+    """
+    *make one HTTP call, replacing any `requests` error with one that does not quote the URL*
+
+    The text of a `requests` error holds the URL path, and can hold a
+    header value. The replacement has the same type, so callers can still
+    tell a timeout from a refused connection. It is raised outside the
+    `except` block, so the original is not chained to it and cannot appear
+    in a traceback.
+
+    **Key Arguments:**
+
+    - ``label`` -- the service and request, e.g. `"craft API GET /folders"`
+    - ``send`` -- a callable that makes the call and returns its response
+
+    **Return:**
+
+    - ``response`` -- the `requests.Response`
+
+    **Usage:**
+
+    ```python
+    response = send_cleanly("dropbox token refresh", lambda: session.post(url, data=data))
+    ```
+    """
+    try:
+        return send()
+    except requests.RequestException as error:
+        cleanError = type(error)(f"{label} failed: {_failure_kind(error)}")
+    raise cleanError
+
+
+def _rate_limit_headers(response, secrets):
+    """*the response headers that explain a rate limit, cleaned*"""
+    headers = getattr(response, "headers", None) or {}
+    return {
+        name: clean_text(value, secrets)
+        for name, value in headers.items() if _RATE_LIMIT_HEADER.search(name)
+    }
+
+
 def _retry_after_seconds(response):
     """*the `Retry-After` header as whole seconds, or `None` if absent or a date form*"""
     raw = (getattr(response, "headers", None) or {}).get("Retry-After")
@@ -254,14 +368,14 @@ def _backoff_delay(attempt, retryAfterSeconds):
     return delay, delay
 
 
-def request_with_retry(session, method, url, *, budget, announce=None, **kwargs):
+def request_with_retry(session, method, url, *, budget, announce=None, label=None, secrets=(), **kwargs):
     """
     *issue `session.request`, retrying transient failures within a per-run backoff budget*
 
     Returns the `requests.Response` for the caller to handle exactly as
     before - including a non-2xx response once retries are exhausted, so
     each client still raises its own `<Service>ApiError`. Connection
-    errors and timeouts are re-raised after the last attempt.
+    errors and timeouts are raised after the last attempt, by `send_cleanly`.
 
     **Key Arguments:**
 
@@ -270,6 +384,8 @@ def request_with_retry(session, method, url, *, budget, announce=None, **kwargs)
     - ``url`` -- the absolute URL
     - ``budget`` -- the run's `RunBudget`; a backoff that would overrun it raises `BackoffBudgetExhausted`
     - ``announce`` -- optional callable given a one-line message before each backoff sleep (foreground prints it, background logs it). Default `None`.
+    - ``label`` -- the service and relative path that messages name the request by, e.g. `"craft API GET /folders"`. Default `None`, meaning the method and host.
+    - ``secrets`` -- strings that must not appear in a message, see `clean_text`. Default none.
     - ``kwargs`` -- passed to `session.request`; a `timeout` is added if the caller did not set one
 
     **Return:**
@@ -277,28 +393,29 @@ def request_with_retry(session, method, url, *, budget, announce=None, **kwargs)
     - ``response`` -- the `requests.Response` from the first success, or the last attempt
     """
     kwargs.setdefault("timeout", HTTP_TIMEOUT)
+    label = label or f"{method} {urlsplit(url).hostname}"
     attempt = 0
     while True:
         attempt += 1
         try:
-            response = session.request(method, url, **kwargs)
+            response = send_cleanly(label, lambda: session.request(method, url, **kwargs))
         except (requests.ConnectionError, requests.Timeout):
             if attempt >= _MAX_ATTEMPTS:
                 raise
             sleepSeconds, budgetSeconds = _backoff_delay(attempt, None)
-            reason = f"{method} {url} - connection error"
+            reason = f"{label} - connection error"
         else:
             if response.ok or not _is_retryable_response(response):
                 return response
             if _is_rate_limited(response):
                 log.warning(
-                    "rate limited: %s %s (%s) - response headers: %s",
-                    method, url, response.status_code, dict(getattr(response, "headers", {}) or {}),
+                    "rate limited: %s (%s) - rate-limit headers: %s",
+                    label, response.status_code, _rate_limit_headers(response, secrets),
                 )
             if attempt >= _MAX_ATTEMPTS:
                 return response
             sleepSeconds, budgetSeconds = _backoff_delay(attempt, _retry_after_seconds(response))
-            reason = f"{method} {url} - HTTP {response.status_code}"
+            reason = f"{label} - HTTP {response.status_code}"
 
         budget.charge(budgetSeconds)
         message = f"{reason}; retrying in {sleepSeconds:.0f}s (attempt {attempt}/{_MAX_ATTEMPTS})"

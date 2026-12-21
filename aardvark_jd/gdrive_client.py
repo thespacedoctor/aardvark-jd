@@ -97,7 +97,8 @@ class GDriveClient(object):
         if self._accessToken and time.time() < self._accessTokenExpiresAt:
             return self._accessToken
 
-        response = self._session.post(
+        label = "google drive token refresh"
+        response = http_retry.send_cleanly(label, lambda: self._session.post(
             self._TOKEN_URL,
             data={
                 "grant_type": "refresh_token",
@@ -106,10 +107,10 @@ class GDriveClient(object):
                 "client_secret": self.clientSecret,
             },
             timeout=http_retry.HTTP_TIMEOUT,
-        )
+        ))
         if not response.ok:
             raise GDriveApiError(
-                f"google drive token refresh failed ({response.status_code}): {response.text}"
+                http_retry.describe_failure(label, response, (self.refreshToken, self.clientSecret))
             )
         payload = response.json()
         self._accessToken = payload["access_token"]
@@ -133,14 +134,18 @@ class GDriveClient(object):
         - ``payload`` -- the parsed JSON response, or `{}` for an empty body
         """
         headers = kwargs.pop("headers", {})
-        headers["Authorization"] = f"Bearer {self._access_token()}"
+        accessToken = self._access_token()
+        headers["Authorization"] = f"Bearer {accessToken}"
+        label = f"google drive {method} {path}"
+        secrets = (accessToken, self.refreshToken, self.clientSecret)
         response = http_retry.request_with_retry(
             self._session, method, f"{self._API_URL}{path}",
-            budget=self._budget, announce=self._announce, headers=headers, **kwargs,
+            budget=self._budget, announce=self._announce, label=label, secrets=secrets,
+            headers=headers, **kwargs,
         )
         if not response.ok:
             raise GDriveApiError(
-                f"google drive {method} {path} failed ({response.status_code}): {response.text}",
+                http_retry.describe_failure(label, response, secrets),
                 statusCode=response.status_code, isItemRefusal=http_retry.is_item_403(response),
             )
         if not response.content:
