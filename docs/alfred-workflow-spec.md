@@ -20,11 +20,11 @@ Vocabulary follows `CONTEXT.md`, in particular **handoff**, **reveal**, **surfac
 
 ## Scope
 
-Thirteen commands are in scope. The map's charting bullet lists them, and `commands.py` confirms there is no `dropbox_sync`; the phrase "fifteen in-scope commands" in the map's ticket 13 was a miscount and is corrected here.
+Fourteen commands are in scope: the thirteen below that the map settled, and `rename`, added later by DY-2806. The map's charting bullet lists them, and `commands.py` confirms there is no `dropbox_sync`; the phrase "fifteen in-scope commands" in the map's ticket 13 was a miscount and is corrected here.
 
 **Read and navigate:** `fd`, `open`, `cd`.
 
-**Mutating:** `add_area`, `add_category`, `add_id`, `add_project`, `archive`, `set_emoji`.
+**Mutating:** `add_area`, `add_category`, `add_id`, `add_project`, `rename`, `archive`, `set_emoji`.
 
 **Sync and maintenance:** `craft_sync`, `todoist_sync`, `gdrive_sync`, `repair_emoji`.
 
@@ -45,7 +45,7 @@ Because Alfred does the filtering, **the script runs once with an empty query** 
 
 The list is:
 
-1. **Command rows**, emitted first, one per mutating and maintenance command: `add_area`, `add_category`, `add_id`, `add_project`, `archive`, `set_emoji`, `craft_sync`, `todoist_sync`, `gdrive_sync`, `repair_emoji`. Ten rows.
+1. **Command rows**, emitted first, one per mutating and maintenance command: `add_area`, `add_category`, `add_id`, `add_project`, `rename`, `archive`, `set_emoji`, `craft_sync`, `todoist_sync`, `gdrive_sync`, `repair_emoji`. Eleven rows.
 2. **Entity rows**, one per entity in the index payload, in `fd --json` index order.
 
 `fd`, `open` and `cd` get no command rows of their own. They are not things the user picks; they are what an entity row's Enter and modifiers already do.
@@ -153,6 +153,7 @@ The correction rows are the whole of the spell-check surface. There is no spell-
 | `add_category` | area | `title, description` | yes | yes | |
 | `add_id` | category | `title, description` | no | yes | The flow ticket 06 prototyped |
 | `add_project` | project category | **title only** | no | yes | Template pick as a list step before the title. See the note below. |
+| `rename` | ID or project, reserved IDs left out | **title only** | no | yes | A row on the title step shows the current title. The confirmation reads "Rename as typed", and the success surface has no Craft row. See the note below. |
 | `archive` | any entity | — | — | yes | Invoked with `-y`; the confirmation screen replaces the CLI prompt |
 | `set_emoji` | any entity | — | yes | yes | Reference pick plus the emoji step |
 | `craft_sync` | — | — | — | no | Command row, fires, notifies |
@@ -161,6 +162,8 @@ The correction rows are the whole of the spell-check surface. There is no spell-
 | `repair_emoji` | — | — | — | **yes** | Command row, then a confirmation |
 
 **`add_project` takes no description.** Its docopt line is `add_project <category> <projectTitle> [-t <templateName>]` — one positional after the category. Ticket 06's handoff described it as "`title, description` plus a template step", which is wrong against the CLI. Its argument step is a plain title field with no comma split.
+
+**`rename` starts with an empty title field.** Alfred's documentation does not say whether the `arg` of one step fills the text field of the next, so the pick passes an empty `arg` and the title step shows a **Current title** row. That row is `valid: false` with an `autocomplete` value, which Alfred documents as filling the field on Return. This has not been tested in Alfred. The success surface leaves Craft out because the background sync may replace the Craft folder.
 
 **`repair_emoji` gets a confirmation and the three syncs do not.** A sync is idempotent and repairable; `repair_emoji` renames folders on disk, and it is the one command here where a mis-fire is expensive. This also keeps the confirmation screen a consistent signal: it appears exactly when something on disk changes.
 

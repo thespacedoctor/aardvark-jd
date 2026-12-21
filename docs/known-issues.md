@@ -82,7 +82,7 @@ boundary; the impact is a broken screen, not disclosure. That is why it is a
 medium, not a high.
 
 **Why it was left.** The `--help-all` one-liner was safe and in scope. The full fix
-touches the docopt usage lines and the six `*_create.sh` wrappers, which is a real
+touches the docopt usage lines and the seven `*_create.sh` wrappers, which is a real
 change rather than a one-liner, and it was raised mid-slice.
 
 **What a fix needs.** A `--` separator in every affected usage line, so free-text
@@ -96,7 +96,7 @@ positionals cannot be read as flags. Verified against docopt 0.6.2:
    `--json` as a third positional and fails.
 3. The Alfred call sites must move `--json` (and `-t`, `-e`) before the `--` too:
    `"$aardvarkBinary" add_id --json "${category}" -- "${title}" "${description}"`.
-   Six create scripts change.
+   Seven create scripts change.
 
 Post-`--` tokens become `Argument`s before `extras()` runs, so this closes the
 `-h` / `--version` path as well as `--help-all`.

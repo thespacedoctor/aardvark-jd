@@ -294,3 +294,47 @@ def test_a_title_only_correction_row_carries_no_description():
 
     assert row["variables"]["title"] == "Aardvark"
     assert "description" not in row["variables"]
+
+
+# ----------------------------------------------------------------- rename
+
+def test_the_empty_rename_step_shows_the_current_title_and_can_put_it_in_the_field():
+    items = rows.title_only_items("", "Choose something else to rename", currentTitle="Cardiologist")
+
+    assert items[0]["title"] == "Current title: Cardiologist"
+    # `valid: False` WITH `autocomplete` IS ALFRED'S DOCUMENTED WAY FOR RETURN
+    # TO FILL THE FIELD INSTEAD OF MOVING ON.
+    assert items[0]["valid"] is False
+    assert items[0]["autocomplete"] == "Cardiologist"
+    assert items[1]["variables"]["action"] == "back"
+
+
+def test_a_typed_rename_step_leads_with_the_whole_input_and_keeps_the_current_title_visible():
+    items = rows.title_only_items(
+        "Heart clinic, St Mary's, ward 2", "Choose something else to rename", currentTitle="Cardiologist",
+    )
+
+    assert items[0]["variables"]["action"] == "confirm"
+    assert items[0]["variables"]["title"] == "Heart clinic, St Mary's, ward 2"
+    assert items[1]["title"] == "Current title: Cardiologist"
+    assert items[2]["variables"]["action"] == "back"
+
+
+def test_the_rename_confirmation_says_rename_and_still_offers_corrections():
+    items = rows.confirmation_items(PARSED, SUGGESTIONS, titleOnly=True, commitTitle=rows.RENAME_ROW_TITLE)
+
+    assert [item["title"] for item in items] == [
+        "Rename as typed", "Use «Aardvark» instead of «Aadvark»",
+    ]
+    assert [item["variables"]["action"] for item in items] == ["create", "recheck"]
+
+
+def test_the_rename_success_surface_shows_the_new_title_and_no_craft_row():
+    """*the background sync may replace the Craft folder, which would kill the old link*"""
+    items = rows.success_items(ENTITY, omitMirrors=("craft",))
+
+    assert items[0]["title"] == "A11.12  Podiatrist"
+    assert [item["title"] for item in items[2:]] == [
+        "Not synced to ✅ Todoist", "Not synced to 📁 Drive", "Not synced to 🔗 Dropbox",
+    ]
+    assert "https://craft/x" not in [item["arg"] for item in items]

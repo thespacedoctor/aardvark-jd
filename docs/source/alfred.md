@@ -56,19 +56,29 @@ If the title contains a word the spell-checker does not recognise, the confirmat
 
 ## The other mutating commands
 
-Every mutating command has a row in the `av` list, below the entities, and every one runs the same shape as `add_id`: pick a reference, supply what the command needs, confirm, and land on a success surface. The confirmation screen is always the commit - no earlier ↩ writes anything - and **Create as typed** (or the single action row) is always the default.
+Every mutating command has a row in the `av` list, below the entities, and every one runs the same shape as `add_id`: pick a reference, supply what the command needs, confirm, and land on a success surface. The confirmation screen is always the commit - no earlier ↩ writes anything - and **Create as typed** (**Rename as typed** for `rename`, or the single action row) is always the default.
 
 | Command | Reference pick | Then | Notes |
 | --- | --- | --- | --- |
 | `add_area` | Areas, Resources or Projects | `title, description`, then an emoji step, then confirm | The emoji step offers the offline pick on ↩, or type an emoji or a word to search the index. |
 | `add_category` | The parent area | `title, description`, then an emoji step, then confirm | Same emoji step as `add_area`. |
 | `add_project` | A category in the projects domain | Choose a template, then a title-only field, then confirm | The template step lists **Blank project** first, then any `.zip` in the category's `04_templates` folder. `add_project` takes a title and nothing else, so there is no comma split. |
+| `rename` | Any ID or project | A title-only field, then confirm | Areas, categories and the reserved `.00` to `.09` IDs are not listed. See [Renaming an ID or project](#renaming-an-id-or-project). |
 | `archive` | Any area, category or ID | Confirm | Archiving moves the folder to the nearest archive and frees its Johnny Decimal number. This is one-way, so the confirmation screen carries a **Choose something else to archive** row back to the pick. |
 | `set_emoji` | Any area, category or ID | An emoji step, then confirm | The emoji step is seeded with the offline pick for that entity. |
 
 The argument and template steps carry a back row the same way `add_id` does: it leads while the field is empty and steps below the parse once you have typed something. Escape always discards the whole run.
 
 If a create step cannot run - the `aardvark` command is missing, or it returns nothing - the success screen shows that as a single row rather than an empty list.
+
+### Renaming an ID or project
+
+1. **Choose `rename`** in the `av` list, then choose the ID or project.
+2. **Type the new title.** The whole field is the title, commas included. The field starts empty, and a **Current title** row shows the title that the ID has now. Press ↩ or ⇥ on that row to put the current title in the field and edit it.
+3. **Confirm.** ↩ on **Rename as typed** renames the folder and updates the index. Nothing changes before this step. Spelling corrections appear here as extra rows, as they do for `add_id`.
+4. **The success screen** shows the ID with its new title. You can reveal the folder, open a terminal tab there, or open Todoist, Google Drive or Dropbox. It has no Craft row, because the background sync may replace the Craft folder, and the old link then stops working.
+
+If aardvark refuses the title, the last screen shows the reason as one row, and nothing is renamed. This happens when the title contains `/` or a control character, or is too long. An empty title never reaches the confirmation screen. For what happens in each mirror, see [Renaming an ID or project in the quickstart](quickstart.md#renaming-an-id-or-project).
 
 ## Configuration
 

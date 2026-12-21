@@ -20,7 +20,7 @@ Author
 import json
 from pathlib import Path
 
-from aardvark_jd import doc_links, json_output
+from aardvark_jd import codes, doc_links, folders, json_output
 
 # THE WORKFLOW'S OWN FALLBACK. THE CONTRACT DELIBERATELY LEAVES `emoji`
 # BLANK RATHER THAN SUBSTITUTING ONE, SO THAT EACH SURFACE CAN CHOOSE.
@@ -46,6 +46,7 @@ _COMMANDS = (
     ("add_category", "Add a new Johnny Decimal category to an area", "new category create"),
     ("add_id", "Add a new Johnny Decimal ID to a category", "new id add create"),
     ("add_project", "Create a new project in a project category", "new project create"),
+    ("rename", "Change the title of an ID or project", "rename retitle change title"),
     ("archive", "Retire an entity and free its number", "archive retire remove delete"),
     ("set_emoji", "Change an entity's emoji", "set emoji icon change"),
 )
@@ -392,6 +393,50 @@ def reference_payload(contract, entityType, domain=None):
         )]}
 
     return {"items": rows}
+
+
+def _is_renameable(entity):
+    """*is this an ID that `aardvark rename` accepts? Projects are IDs; `.00` to `.09` are reserved*"""
+    if entity.get("type") != "id":
+        return False
+    _domain, _acNumber, itemNumber = codes.split_id_ref(entity["code"])
+    return itemNumber >= folders.MIN_ITEM_NUMBER
+
+
+def rename_payload(contract):
+    """
+    *`rename`'s reference step: every ID and project whose title can change*
+
+    **Key Arguments:**
+
+    - ``contract`` -- the parsed `aardvark fd --json` envelope
+
+    **Return:**
+
+    - ``payload`` -- the Script Filter response dict
+
+    **Usage:**
+
+    ```python
+    from aardvark_jd.alfred import items
+    payload = items.rename_payload(json.load(sys.stdin))
+    ```
+    """
+    guard = _contract_guard(contract)
+    if guard is not None:
+        return guard
+
+    renameable = [entity for entity in contract.get("entities") or [] if _is_renameable(entity)]
+    if not renameable:
+        return {"items": [_row("No ID to rename yet", "Create an ID or a project first")]}
+
+    picks = reference_payload({**contract, "entities": renameable}, "id")["items"]
+    return {"items": [
+        # `arg` IS EMPTY SO THAT THE TITLE FIELD STARTS EMPTY: THE NEXT STEP
+        # RECEIVES IT AS ITS QUERY. THE CODE TRAVELS IN THE `id` VARIABLE.
+        {**pick, "arg": "", "variables": {**pick["variables"], "current_title": entity["title"]}}
+        for pick, entity in zip(picks, renameable, strict=True)
+    ]}
 
 
 def domain_letter_payload(contract):

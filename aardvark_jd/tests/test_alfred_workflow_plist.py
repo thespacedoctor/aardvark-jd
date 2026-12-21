@@ -211,3 +211,36 @@ def test_every_flow_reaches_its_create_and_success_scripts():
         }
         assert f"scripts/{command}_create.sh" in reachedScripts, command
         assert f"scripts/{command}_success.sh" in reachedScripts, command
+
+
+# ----------------------------------------------------------------- rename
+
+ARGUMENT_OPTIONAL = 1
+
+
+def _object_for(scriptfile):
+    return next(e for e in _objects() if e.get("config", {}).get("scriptfile") == f"scripts/{scriptfile}")
+
+
+def _sources_of(uid):
+    return {source for source, edges in _plist()["connections"].items() if uid in {e["destinationuid"] for e in edges}}
+
+
+def test_the_rename_script_runs_only_from_the_confirmation_screen():
+    """*its one way in is the `else` output behind the confirmation: `recheck` and `teach` go elsewhere*"""
+    createUid = _object_for("rename_create.sh")["uid"]
+    [gateUid] = _sources_of(createUid)
+    gate = next(e for e in _conditionals() if e["uid"] == gateUid)
+    [createEdge] = [e for e in _edges(gateUid) if e["destinationuid"] == createUid]
+
+    assert {c["matchstring"] for c in gate["config"]["conditions"]} == {"recheck", "teach"}
+    assert "sourceoutputuid" not in createEdge
+    assert _sources_of(gateUid) == {_object_for("rename_confirm.sh")["uid"]}
+
+
+def test_the_rename_title_step_runs_on_an_empty_field_and_accepts_typing():
+    """*Alfred's "No Argument" mode drops a Script Filter once anything is typed*"""
+    config = _object_for("rename_arguments.sh")["config"]
+
+    assert config["argumenttype"] == ARGUMENT_OPTIONAL
+    assert config["alfredfiltersresults"] is False
