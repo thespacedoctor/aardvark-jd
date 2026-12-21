@@ -43,9 +43,10 @@ ENTITY = {
 
 def _run(script, *argv, variables=None, stdin=""):
     """*run one script with only the given workflow variables, and return its items*"""
-    environment = {**os.environ, "PYTHONPATH": str(PACKAGE_ROOT.parent)}
-    for name in ("title", "current_title", "root_path"):
-        environment.pop(name, None)
+    # NO REAL HOME, SO A SCRIPT CANNOT PICK UP THE USER'S OWN SETTINGS.
+    environment = {
+        "PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(PACKAGE_ROOT.parent), "HOME": os.devnull,
+    }
     completed = subprocess.run(
         [sys.executable, str(SCRIPTS / script), *argv],
         input=stdin, env={**environment, **(variables or {})},
