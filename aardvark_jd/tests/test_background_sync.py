@@ -185,8 +185,10 @@ def test_set_then_take_pending_round_trips_and_consumes(systemRoot):
 class _FakeEngine:
     """*stands in for one of the three sync engines, scripted to succeed or raise*"""
 
-    def __init__(self, outcomes):
+    def __init__(self, outcomes, refreshError=None):
         self.outcomes = list(outcomes)
+        self.refreshError = refreshError
+        self.refreshes = 0
         self.runs = 0
         self.budgets = []
 
@@ -200,6 +202,12 @@ class _FakeEngine:
         if isinstance(outcome, Exception):
             raise outcome
         return outcome or {}
+
+    def refresh_descriptions(self):
+        """*only the Todoist engine is ever asked for this*"""
+        self.refreshes += 1
+        if self.refreshError:
+            raise self.refreshError
 
 
 @pytest.fixture
@@ -312,6 +320,105 @@ def test_an_odd_summary_from_one_mirror_does_not_stop_the_others(indexDb, monkey
 
     assert failures == []
     assert engines["todoist"].runs == engines["craft"].runs == 1
+
+
+# ---------------------------------------------------------------- the final todoist pass
+
+def test_the_mirrors_run_in_order_and_the_final_todoist_pass_runs_last(indexDb, monkeypatch):
+    calls = []
+
+    class RecordingEngine(_FakeEngine):
+        def __init__(self, name):
+            super().__init__([])
+            self.name = name
+
+        def get(self):
+            calls.append(self.name)
+            return super().get()
+
+        def refresh_descriptions(self):
+            calls.append(f"{self.name} descriptions")
+
+    _patch_engines(monkeypatch, **{name: RecordingEngine(name) for name in ("gdrive", "todoist", "craft")})
+
+    background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert calls == ["gdrive", "todoist", "craft", "todoist descriptions"]
+
+
+def test_the_final_pass_is_skipped_when_todoist_failed_and_its_failure_stays(indexDb, monkeypatch):
+    engines = _patch_engines(monkeypatch, todoist=_FakeEngine([RuntimeError("failed (401): bad token")]))
+
+    failures, _abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert engines["todoist"].refreshes == 0
+    assert [(mirror, cls) for mirror, _reason, cls in failures] == [("todoist", "auth")]
+    assert [row["mirror"] for row in db.drifted_mirrors(indexDb)] == ["todoist"]
+
+
+@pytest.mark.parametrize("exhausted", ["gdrive", "craft"])
+def test_the_final_pass_is_skipped_when_a_mirror_exhausted_the_budget(indexDb, monkeypatch, exhausted):
+    engines = _patch_engines(
+        monkeypatch, **{exhausted: _FakeEngine([http_retry.BackoffBudgetExhausted("budget exhausted")])},
+    )
+
+    _failures, abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert abandoned is True
+    assert engines["todoist"].refreshes == 0
+
+
+def test_the_final_pass_is_skipped_when_the_budget_is_spent_without_an_error(indexDb, monkeypatch):
+    craft = _FakeEngine([])
+    originalGet = craft.get
+
+    def spend_the_budget():
+        craft.budgets[-1].charge(craft.budgets[-1].remainingSeconds)
+        return originalGet()
+
+    craft.get = spend_the_budget
+    engines = _patch_engines(monkeypatch, craft=craft)
+
+    failures, abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert (failures, abandoned) == ([], False)
+    assert engines["todoist"].refreshes == 0
+
+
+def test_a_failed_final_pass_is_recorded_as_a_todoist_failure(indexDb, monkeypatch):
+    _patch_engines(monkeypatch, todoist=_FakeEngine([], refreshError=requests.ConnectionError("reset")))
+
+    failures, abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert failures == [("todoist", "reset", "network")]
+    assert abandoned is False
+    assert [(row["mirror"], row["last_failure_class"]) for row in db.drifted_mirrors(indexDb)] == [
+        ("todoist", "network"),
+    ]
+
+
+def test_a_final_pass_that_exhausts_the_budget_abandons_the_run(indexDb, systemRoot, monkeypatch):
+    """*otherwise a pending mutation would restart the rate-limited run, unwatched*"""
+    todoist = _FakeEngine([], refreshError=http_retry.BackoffBudgetExhausted("budget exhausted"))
+    _patch_engines(monkeypatch, todoist=todoist)
+    background_sync.set_pending(systemRoot)
+
+    failures = background_sync.run_sync(log, indexDb, _ALL_ENABLED, systemRoot)
+
+    assert todoist.runs == 1
+    assert [(mirror, cls) for mirror, _reason, cls in failures] == [("todoist", "rate-limited")]
+    assert background_sync.take_pending(systemRoot) is False
+
+
+def test_a_clean_final_pass_keeps_an_earlier_todoist_warning(indexDb, monkeypatch):
+    engines = _patch_engines(monkeypatch, todoist=_FakeEngine([{"warnings": ["first was not renamed"]}]))
+
+    failures, _abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
+
+    assert engines["todoist"].refreshes == 1
+    assert failures == [("todoist", "first was not renamed", "not-renamed")]
+    drifted = db.drifted_mirrors(indexDb)
+    assert [(row["mirror"], row["last_failure_reason"]) for row in drifted] == [("todoist", "first was not renamed")]
 
 
 def test_run_sync_repeats_the_repair_when_a_mutation_arrived_mid_run(indexDb, systemRoot, monkeypatch):
