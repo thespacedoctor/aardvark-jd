@@ -3,16 +3,17 @@
 """
 *Resolve a Johnny Decimal reference to the index row it names*
 
-Shared by `archive.archive` and `change_dir.resolve_path` - both need the
-same "what does this ref point at" ladder (ID first, then area, then
-category), and both want the same clear `ValueError` when it does not
-resolve.
+`resolve_ref` is shared by `archive.archive` and `change_dir.resolve_path` -
+both need the same "what does this ref point at" ladder (ID first, then
+area, then category), and both want the same clear `ValueError` when it does
+not resolve. `resolve_user_id` is shared by `rename` and `adopt`, which take
+user-created IDs only.
 
 Author
 : David Young
 """
 
-from aardvark_jd import codes, db
+from aardvark_jd import codes, db, folders
 
 
 def resolve_ref(dbConn, ref, commandHint):
@@ -72,3 +73,35 @@ def resolve_ref(dbConn, ref, commandHint):
     if not row:
         raise ValueError(f"no category '{ref}' in the index")
     return "category", domain, row
+
+
+def resolve_user_id(dbConn, ref, commandName):
+    """
+    *resolve a reference to a user-created ID, refusing anything else*
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    - ``ref`` -- the reference as typed, e.g. `"a11.10"`
+    - ``commandName`` -- the command to name in the error, e.g. `"rename"`
+
+    **Return:**
+
+    - ``domain``, ``idRow`` -- the ID's domain and its `ids` row
+
+    **Raises:**
+
+    - ``ValueError`` -- if the ref is not an ID, is a reserved one, or is not in the index
+    """
+    ref = (ref or "").strip().upper()
+    if not codes.is_id_ref(ref):
+        raise ValueError(
+            f"cannot {commandName} '{ref}' - `{commandName}` takes IDs only, projects included (e.g. \"A11.10\")"
+        )
+    domain, acNumber, itemNumber = codes.split_id_ref(ref)
+    if itemNumber < folders.MIN_ITEM_NUMBER:
+        raise ValueError(f"cannot {commandName} '{ref}' - `.00` to `.09` are reserved system IDs")
+    idRow = db.get_id(dbConn, domain, acNumber, itemNumber)
+    if idRow is None:
+        raise ValueError(f"no ID '{ref}' in the index")
+    return domain, idRow

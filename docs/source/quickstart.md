@@ -294,6 +294,52 @@ Two warnings need a different action from you:
 
 If more than one item has a problem, the warning gives the number of items and the message for the first one. An expired token, a rate limit, or a service that is down is not a problem with one item. It ends the sync for that service, and the warning says that the last sync failed.
 
+## Adopting folders that you renamed by hand
+
+If you rename an ID folder in Finder, the index still has the old name. Commands such as `cd`, `rename` and `archive` then fail for that ID. `adopt` brings the index in line with the folder:
+
+```bash
+aardvark adopt A11.10
+```
+
+```
+A11.10  /Users/you/My Life/03_AREAS🧭/A10_19_health🏥/A11_doctors🩺/A11.10_heart_clinic
+```
+
+Without a reference, `aardvark adopt` looks for every renamed ID folder, projects included. It adopts the clear cases and lists the others.
+
+An ID is a clear case when its old folder name is gone, and one folder in the same place starts with its code. For each one, `adopt` does this:
+
+1. It takes the title from the folder name. `A11.10 Heart Clinic` gives the title `Heart Clinic`. If only capitals, spaces or underscores changed, the ID keeps the title it had.
+2. It shows you the title. Press Enter to accept it, or edit it first. There is no prompt with `--json`, or when no terminal is connected. The title is not spell-checked.
+3. It gives the folder its standard name, for example `A11.10_heart_clinic`, and updates the index.
+4. It starts a sync, so that the mirrors get the new title in the same way as after `rename`. Pass `--wait` to wait for the sync.
+
+### Folders that `adopt` leaves alone
+
+In these cases `adopt` changes nothing, tells you what it found, and exits with code 1:
+
+| What `adopt` finds | What to do |
+| --- | --- |
+| The code was changed or removed | Put the code back at the start of the folder name. The message says so if the new code belongs to another ID. |
+| Two or more folders have the code | Keep the code on one of them only. |
+| No folder has the code | Put the folder back. The ID stays in the index. |
+| The folder of an area or category was renamed or cannot be read | Put that folder back under its old name. `adopt` reports it once, and not every ID in it. |
+| Another item already has the standard name | Rename or move one of them. |
+| The folder name has no title that aardvark can use | Rename the folder. |
+
+Then run `aardvark adopt` again. If the recorded folder is still there and a second folder has the same code, `adopt` keeps the recorded one and prints a warning. The exit code is then 0.
+
+### What a sync does before you adopt
+
+A sync never adopts a folder. It leaves the items of that ID in Craft, Google Drive and Todoist as they are, and records a warning:
+
+```
+warning: craft: A11.10 was left as it is here, because its folder 'A11.10_cardiologist' was renamed, moved or deleted by hand - run `aardvark adopt A11.10`
+```
+
+If the folder of an area or category is missing, the sync leaves everything in it as it is, and gives one warning for that folder.
+
 ## Archiving an area, category or project
 
 `archive <ref>` retires an area, category or project ID - and everything nested inside it - freeing its Johnny

@@ -297,7 +297,7 @@ def test_a_mirror_that_finishes_with_warnings_is_recorded_as_drifted(indexDb, mo
 
     failures, abandoned = background_sync.run_mirrors(log, indexDb, _ALL_ENABLED)
 
-    assert failures == [("gdrive", "2 items were not fully renamed; first: first was not renamed", "not-renamed")]
+    assert failures == [("gdrive", "2 items were not fully synced; first: first was not renamed", "not-renamed")]
     assert abandoned is False
     assert engines["craft"].runs == 1
     drifted = db.drifted_mirrors(indexDb)
@@ -574,7 +574,7 @@ def test_the_recorded_reason_stays_short_however_many_items_are_not_renamed(inde
         background_sync.run_mirrors(log, indexDb, {"gdrive": {"enabled": True}})
 
     reason = db.drifted_mirrors(indexDb)[0]["last_failure_reason"]
-    assert reason == f"500 items were not fully renamed; first: {warnings[0]}"
+    assert reason == f"500 items were not fully synced; first: {warnings[0]}"
     # THE LOG STILL NAMES EVERY ITEM
     assert "'item 499'" in caplog.text
 

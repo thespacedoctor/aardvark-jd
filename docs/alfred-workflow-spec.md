@@ -270,6 +270,7 @@ Behaviour to test:
 - `template_used` is `add_project` only.
 - `warnings` is always present, `[]` when empty.
 - `repair_emoji` returns `"entities": [ … ]` in place of `entity`, since it repairs many folders at once.
+- `adopt` also returns `"entities": [ … ]`, holding the IDs it adopted, with or without a `<ref>`. Its `not_adopted` field lists the rest as `{"code", "kind", "message", "folders"}`, and the exit code is 1 if that list is not empty. A single `<ref>` that cannot be adopted gives an `error` object instead. The Alfred workflow does not use this command.
 - For `archive`, `entity` describes the archived entity with `"archived": true` and its `archived_entities` URL snapshot.
 
 **Sync result:** `{"result": {"action": "craft_sync", "summary": { … }, "drift": [ … ]}}`, where `summary` is the dict the command's `.get()` already returns, passed through unchanged, and `drift` is `db.drifted_mirrors(dbConn)` rendered so the workflow can report a failed mirror without a second call.
