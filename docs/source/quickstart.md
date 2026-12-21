@@ -56,6 +56,19 @@ aardvark set_emoji root.areas 🧭    # a static system folder
 
 Renaming a folder moves everything nested inside it, so the paths recorded for those descendants are rewritten at the same time - nothing is left pointing at the old location.
 
+In Craft, which cannot rename a folder, the next sync makes a new folder and moves everything into it, including nested folders. It then deletes the old folder, but only after it has listed that folder again and found it empty. Links to the old Craft folder stop working. Links to the folders and documents inside it do not change. If the sync cannot finish the move, it warns you and keeps the original folder: see [If a mirror cannot use the new name](#if-a-mirror-cannot-use-the-new-name).
+
+### Fixing duplicate Craft folders from earlier emoji changes
+
+Earlier versions did not move the contents. After `set_emoji` or `repair_emoji` changed a name, the sync made a new set of empty folders in Craft and left your notes in the old ones. Aardvark does not find or fix these duplicates. To fix one by hand in Craft:
+
+1. Find the two folders that have the same code, such as `A11`, but a different emoji. The folder with the current emoji is the one that aardvark uses.
+2. Open the old folder, and move your own notes and folders into the folder with the current emoji. Do the same inside each nested folder, such as `A11.10`: move what is in the old copy into the new copy with the same name.
+3. Do not move an old nested folder if the new folder already has one with the same name. Move its contents instead, or you get two folders with one name.
+4. The index documents that aardvark wrote, such as `A11.00 index` and the document named after each ID, can still be in the old folders. Move these too. Aardvark finds them by their link, so they keep working.
+5. Check that the old folder and every folder inside it are empty, then delete the old folder.
+6. Run `aardvark craft_sync`.
+
 If you created your system before v0.2.0, its static system folders were named by the old keyword search and most will be sitting on 📁. Reset them all at once:
 
 ```bash
@@ -285,12 +298,13 @@ warning: gdrive: 'A11.10 cardiologist' was not renamed to 'A11.10 heart clinic',
 
 Rename or move the other item in that service, then run `aardvark craft_sync`. In Craft, the other folder can be an empty one that an interrupted sync left behind. If it is empty, you can delete it by hand.
 
-You get a different warning if an old Craft folder could not be emptied, or if Google Drive or Todoist refused the new name. In that case, run `aardvark craft_sync` to try again. The next background sync also tries again.
+You get a different warning if an old Craft folder could not be emptied, or if Google Drive or Todoist refused the new name. In that case, run `aardvark craft_sync` to try again. The next background sync also tries again. Until a Craft move is finished, the item stays linked to its old folder, and some of its contents can already be in the new one. Nothing is lost or copied.
 
-Two warnings need a different action from you:
+Three warnings need a different action from you:
 
 - **Todoist refused the change:** either you cannot edit that project, or the Todoist login that aardvark uses has no edit rights. Ask the owner of the project for edit access, or run `aardvark connect_todoist <apiToken>` with a token that can edit.
 - **Craft refused the title of the index document:** the contents still move to the new folder. Change the title of the document by hand in Craft, or give the ID another title with `aardvark rename`.
+- **Craft refused to delete an empty old folder:** the move is finished. Delete the old folder by hand in Craft.
 
 If more than one item has a problem, the warning gives the number of items and the message for the first one. An expired token, a rate limit, or a service that is down is not a problem with one item. It ends the sync for that service, and the warning says that the last sync failed.
 

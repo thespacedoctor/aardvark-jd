@@ -1320,11 +1320,12 @@ def test_archiving_an_id_part_way_through_a_craft_move_forgets_the_old_folder(
     monkeypatch.setattr(fakeClient, "move_folders", refuse)
     _retitle(dbConn)
     _craft(dbConn, craftSettings)
-    assert _id_link(dbConn, "id:previous")["craft_folder_id"] == syncedId["folder"]
+    assert _id_link(dbConn)["craft_folder_id"] == syncedId["folder"]
+    assert _folders(fakeClient)[_id_link(dbConn, "id:next")["craft_folder_id"]][0] == "A11.10 heart clinic"
 
     idKey = db.get_id(dbConn, "areas", 11, 10)["id_id"]
     db.delete_entity_links(dbConn, "id", idKey)
-    for entityType in ("id", "id:index", "id:previous"):
+    for entityType in ("id", "id:index", "id:next"):
         assert db.get_craft_link(dbConn, entityType, str(idKey)) is None
 
 
@@ -1393,7 +1394,8 @@ def test_an_account_wide_craft_error_ends_the_sync_and_the_move_resumes(
     with pytest.raises(CraftApiError):
         _craft(dbConn, craftSettings)
     assert fakeClient.foldersDeleted == []
-    assert _id_link(dbConn, "id:previous")["craft_folder_id"] == syncedId["folder"]
+    assert _id_link(dbConn)["craft_folder_id"] == syncedId["folder"]
+    assert _folders(fakeClient)[_id_link(dbConn, "id:next")["craft_folder_id"]][0] == "A11.10 heart clinic"
 
     monkeypatch.setattr(fakeClient, method, real)
     summary = _craft(dbConn, craftSettings)
@@ -1508,7 +1510,8 @@ def test_a_refused_retitle_does_not_weaken_the_emptiness_check(
     summary = _craft(dbConn, craftSettings)
 
     assert fakeClient.foldersDeleted == []
-    assert _id_link(dbConn, "id:previous")["craft_folder_id"] == syncedId["folder"]
+    assert _id_link(dbConn)["craft_folder_id"] == syncedId["folder"]
+    assert _folders(fakeClient)[_id_link(dbConn, "id:next")["craft_folder_id"]][0] == "A11.10 heart clinic"
     assert len(summary["warnings"]) == 2
     assert "could not be confirmed empty" in summary["warnings"][1]
 

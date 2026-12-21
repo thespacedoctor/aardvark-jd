@@ -126,7 +126,7 @@ has changed an ID's folder.
 
 **Status:** open. Raised during the review of `aardvark rename` (DY-2804).
 
-**What is wrong.** To rename an ID in Craft, the sync creates a folder with the new
+**What is wrong.** To rename an area, category, ID or system folder in Craft, the sync creates a folder with the new
 name and then records it in `craft_links`. If the process stops between those two
 steps, the new folder exists but nothing records that aardvark made it. The next sync
 sees a name that is already taken. It leaves both folders as they are and prints a

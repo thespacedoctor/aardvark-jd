@@ -186,6 +186,29 @@ def test_migrate_schema_clears_stale_id_craft_links(tmp_path):
     conn.close()
 
 
+def test_migrate_schema_turns_a_half_finished_craft_move_round(tmp_path):
+    """*v6 linked a renamed ID to its new folder at once; now it stays on the old one until that is empty*"""
+    conn = db.get_connection(str(tmp_path / "v6.db"))
+    db.initialise_schema(conn)
+    db.upsert_craft_link(conn, "id", "1", craftFolderId="new-1", craftUrl="url-new")
+    db.upsert_craft_link(conn, "id:previous", "1", craftFolderId="old-1", craftUrl="url-old")
+    db.upsert_craft_link(conn, "id", "2", craftFolderId="settled-2", craftUrl="url-2")
+    db.set_meta(conn, "schema_version", "6")
+
+    db.initialise_schema(conn)
+
+    links = {
+        (row["entity_type"], row["entity_key"]): (row["craft_folder_id"], row["craft_url"])
+        for row in conn.execute("SELECT * FROM craft_links")
+    }
+    assert links == {
+        ("id", "1"): ("old-1", "url-old"),
+        ("id:next", "1"): ("new-1", "url-new"),
+        ("id", "2"): ("settled-2", "url-2"),
+    }
+    conn.close()
+
+
 def test_craft_link_round_trip(dbConn):
     assert db.get_craft_link(dbConn, "area", "1") is None
 

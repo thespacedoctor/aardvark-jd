@@ -1,0 +1,312 @@
+"""*a changed area, category or system folder name moves the Craft folder's contents, and copies nothing*"""
+
+import pytest
+
+from aardvark_jd import db, folders
+from aardvark_jd.craft_client import CraftApiError
+from aardvark_jd.http_retry import BackoffBudgetExhausted
+from aardvark_jd.repair_emoji import repair_emoji
+from aardvark_jd.set_emoji import set_emoji
+from aardvark_jd.tests.test_craft_sync import (  # noqa: F401 - PYTEST FINDS FIXTURES BY NAME
+    _craft, _documents, _folders, _id_link, _pin_darwin_platform, _retitle,
+    craftSettings, dbConn, fakeClient, log, syncedId,
+)
+
+# THE REF GIVEN TO `set_emoji`, AND THE LINK OF THE FOLDER IT CHANGES
+_CATEGORY = ("A11", "category", "1")
+_AREA = ("A10-19", "area", "1")
+_ROOT = ("root.areas", "system_folder", "root.areas")
+_SYSTEM = ("areas.system", "system_folder", "areas.system")
+_SYSTEM_SUBFOLDER = ("areas.system.01_inbox", "system_folder", "areas.system.01_inbox")
+_EVERY_LEVEL = [_CATEGORY, _AREA, _ROOT, _SYSTEM, _SYSTEM_SUBFOLDER]
+_NEW_EMOJI = "🦊"
+
+
+@pytest.fixture
+def tree(dbConn, craftSettings, fakeClient, syncedId):
+    """*a mirrored system with a note of the user's own at every level*"""
+    for _ref, entityType, entityKey in _EVERY_LEVEL:
+        folderId = _linked(dbConn, entityType, entityKey)
+        fakeClient.create_document(f"my {entityKey} note", folderId=folderId)
+        userFolderId = fakeClient.create_folder(f"my {entityKey} folder", parentFolderId=folderId)
+        fakeClient.create_document("deep note", folderId=userFolderId)
+    return syncedId
+
+
+def _linked(dbConn, entityType, entityKey):
+    return db.get_craft_link(dbConn, entityType, entityKey)["craft_folder_id"]
+
+
+def _change_emoji(dbConn, ref, newEmoji=_NEW_EMOJI):
+    set_emoji(log=log, dbConn=dbConn, ref=ref, newEmoji=newEmoji).get()
+
+
+def _snapshot(client):
+    return _folders(client), _documents(client)
+
+
+def _every_folder_link(dbConn):
+    return {
+        (row["entity_type"], row["entity_key"]): row["craft_folder_id"]
+        for row in dbConn.execute("SELECT * FROM craft_links WHERE craft_folder_id IS NOT NULL")
+    }
+
+
+def _expected_after_move(snapshot, oldId, newId, newEmoji=_NEW_EMOJI):
+    """*the same space, item for item, except that one folder has a new id and a new emoji*"""
+    folderPlaces, documents = snapshot
+
+    def moved(folderId):
+        return newId if folderId == oldId else folderId
+
+    def named(folderId, name):
+        return folders.display_name(_with_emoji(name, newEmoji)) if folderId == oldId else name
+
+    return (
+        {moved(fid): (named(fid, name), moved(parent)) for fid, (name, parent) in folderPlaces.items()},
+        {docId: (title, moved(parent)) for docId, (title, parent) in documents.items()},
+    )
+
+
+def _with_emoji(name, newEmoji):
+    """*a folder name with the emoji at its end replaced*"""
+    return name.rstrip("".join(ch for ch in name if ord(ch) > 0x2000)) + newEmoji
+
+
+def _refuse(*_args):
+    raise CraftApiError("craft API PUT failed (400): no", statusCode=400)
+
+
+@pytest.mark.parametrize("ref,entityType,entityKey", _EVERY_LEVEL)
+def test_set_emoji_leaves_one_folder_with_all_its_contents(
+    dbConn, craftSettings, fakeClient, tree, ref, entityType, entityKey,
+):
+    before, linksBefore = _snapshot(fakeClient), _every_folder_link(dbConn)
+    oldId = _linked(dbConn, entityType, entityKey)
+
+    _change_emoji(dbConn, ref)
+    summary = _craft(dbConn, craftSettings)
+
+    newId = _linked(dbConn, entityType, entityKey)
+    assert newId != oldId
+    assert _snapshot(fakeClient) == _expected_after_move(before, oldId, newId)
+    assert _every_folder_link(dbConn) == {**linksBefore, (entityType, entityKey): newId}
+    assert summary["warnings"] == []
+    assert summary["folders_created"] == 1
+    assert summary["documents_created"] == 0
+
+    settled, linksSettled = _snapshot(fakeClient), _every_folder_link(dbConn)
+    summary = _craft(dbConn, craftSettings)
+    assert _snapshot(fakeClient) == settled
+    assert _every_folder_link(dbConn) == linksSettled
+    assert summary["folders_created"] == summary["indexes_refreshed"] == 0
+    assert fakeClient.foldersDeleted == [oldId]
+
+
+def test_repair_emoji_moves_folders_at_every_level_in_one_sync(dbConn, craftSettings, fakeClient, tree):
+    """*nested folders that all change name in one run each keep their contents*"""
+    for ref, _entityType, _entityKey in _EVERY_LEVEL:
+        _change_emoji(dbConn, ref)
+    _craft(dbConn, craftSettings)
+    before = _snapshot(fakeClient)
+    # `repair_emoji` RESETS SYSTEM FOLDERS TO THE SKELETON, AND THE OTHERS TO THEIR STORED EMOJI
+    dbConn.execute("UPDATE areas SET emoji = '🐻'")
+    dbConn.execute("UPDATE categories SET emoji = '🐻'")
+    dbConn.commit()
+    oldIds = {key: _linked(dbConn, entityType, key) for _ref, entityType, key in _EVERY_LEVEL[2:]}
+    oldIds.update({entityType: _linked(dbConn, entityType, "1") for entityType in ("area", "category")})
+
+    assert len(repair_emoji(log=log, dbConn=dbConn).get()) == 5
+    summary = _craft(dbConn, craftSettings)
+
+    newIds = {key: _linked(dbConn, entityType, key) for _ref, entityType, key in _EVERY_LEVEL[2:]}
+    newIds.update({entityType: _linked(dbConn, entityType, "1") for entityType in ("area", "category")})
+    emojis = {"root.areas": "🧭", "areas.system": "⚙️", "areas.system.01_inbox": "📥", "area": "🐻", "category": "🐻"}
+    expected = before
+    for key, oldId in oldIds.items():
+        expected = _expected_after_move(expected, oldId, newIds[key], emojis[key])
+    assert _snapshot(fakeClient) == expected
+    assert summary["warnings"] == []
+    assert summary["folders_created"] == 5
+    assert _craft(dbConn, craftSettings)["folders_created"] == 0
+
+
+@pytest.mark.parametrize("ref,entityType,entityKey", _EVERY_LEVEL)
+def test_a_taken_name_changes_nothing_and_warns(
+    dbConn, craftSettings, fakeClient, tree, ref, entityType, entityKey,
+):
+    oldId = _linked(dbConn, entityType, entityKey)
+    oldName, parentId = _folders(fakeClient)[oldId]
+    takenId = fakeClient.create_folder(_with_emoji(oldName, _NEW_EMOJI), parentFolderId=parentId)
+    fakeClient.create_document("someone else's note", folderId=takenId)
+    before, linksBefore = _snapshot(fakeClient), _every_folder_link(dbConn)
+
+    _change_emoji(dbConn, ref)
+    for _run in range(2):
+        summary = _craft(dbConn, craftSettings)
+        assert _snapshot(fakeClient) == before
+        assert _every_folder_link(dbConn) == linksBefore
+        assert len(summary["warnings"]) == 1
+        assert "another folder there has that name" in summary["warnings"][0]
+    assert fakeClient.foldersDeleted == []
+
+
+@pytest.mark.parametrize("ref,entityType,entityKey", _EVERY_LEVEL)
+@pytest.mark.parametrize("refusedMethod", ["move_documents", "move_folders"])
+def test_a_refused_move_keeps_the_original_link_and_copies_nothing(
+    dbConn, craftSettings, fakeClient, tree, monkeypatch, ref, entityType, entityKey, refusedMethod,
+):
+    before, linksBefore = _snapshot(fakeClient), _every_folder_link(dbConn)
+    oldId = _linked(dbConn, entityType, entityKey)
+    real = getattr(fakeClient, refusedMethod)
+    monkeypatch.setattr(fakeClient, refusedMethod, _refuse)
+
+    _change_emoji(dbConn, ref)
+    for _run in range(2):
+        summary = _craft(dbConn, craftSettings)
+        links = _every_folder_link(dbConn)
+        nextId = links.pop((f"{entityType}:next", entityKey))
+        assert links == linksBefore
+        assert set(_folders(fakeClient)) == set(before[0]) | {nextId}
+        assert set(_documents(fakeClient)) == set(before[1])
+        assert fakeClient.foldersDeleted == []
+        assert len(summary["warnings"]) == 1
+
+    monkeypatch.setattr(fakeClient, refusedMethod, real)
+    assert _craft(dbConn, craftSettings)["warnings"] == []
+    assert _linked(dbConn, entityType, entityKey) == nextId
+    assert _snapshot(fakeClient) == _expected_after_move(before, oldId, nextId)
+
+
+@pytest.mark.parametrize("isIdRenamed", [False, True])
+def test_a_half_moved_category_does_not_copy_the_folders_that_did_move(
+    dbConn, craftSettings, fakeClient, tree, monkeypatch, isIdRenamed,
+):
+    """*Craft moves some of the folders and then refuses, so the category's folders are in two places*"""
+    before = _snapshot(fakeClient)
+    oldId, realMove = _linked(dbConn, "category", "1"), fakeClient.move_folders
+
+    def move_ids_then_refuse(folderIds, parentFolderId):
+        if tree["folder"] not in folderIds:
+            return realMove(folderIds, parentFolderId)
+        realMove([tree["folder"]], parentFolderId)
+        _refuse()
+
+    monkeypatch.setattr(fakeClient, "move_folders", move_ids_then_refuse)
+    _change_emoji(dbConn, "A11")
+    if isIdRenamed:
+        _retitle(dbConn)
+    _craft(dbConn, craftSettings)
+    nextId = _linked(dbConn, "category:next", "1")
+    idFolders = [fid for fid, (name, _p) in _folders(fakeClient).items() if name.startswith("A11.10")]
+    assert idFolders == [_id_link(dbConn)["craft_folder_id"]]
+    assert _folders(fakeClient)[idFolders[0]][1] == nextId
+    assert len(_folders(fakeClient)) == len(before[0]) + 1
+
+    monkeypatch.setattr(fakeClient, "move_folders", realMove)
+    assert _craft(dbConn, craftSettings)["warnings"] == []
+    assert _linked(dbConn, "category", "1") == nextId
+    assert oldId not in _folders(fakeClient)
+    assert len(_folders(fakeClient)) == len(before[0])
+    assert set(_documents(fakeClient)) == set(before[1])
+
+
+@pytest.mark.parametrize("ref,entityType,entityKey", _EVERY_LEVEL)
+@pytest.mark.parametrize("method", ["move_documents", "move_folders", "delete_folder"])
+def test_an_interrupted_move_is_completed_by_the_next_sync(
+    dbConn, craftSettings, fakeClient, tree, monkeypatch, ref, entityType, entityKey, method,
+):
+    before, linksBefore = _snapshot(fakeClient), _every_folder_link(dbConn)
+    oldId, real = _linked(dbConn, entityType, entityKey), getattr(fakeClient, method)
+
+    def interrupt(*_args):
+        raise BackoffBudgetExhausted("retry budget spent")
+
+    monkeypatch.setattr(fakeClient, method, interrupt)
+    _change_emoji(dbConn, ref)
+    with pytest.raises(BackoffBudgetExhausted):
+        _craft(dbConn, craftSettings)
+    assert set(_documents(fakeClient)) == set(before[1])
+    assert _linked(dbConn, entityType, entityKey) == oldId
+
+    monkeypatch.setattr(fakeClient, method, real)
+    assert _craft(dbConn, craftSettings)["warnings"] == []
+    newId = _linked(dbConn, entityType, entityKey)
+    assert _snapshot(fakeClient) == _expected_after_move(before, oldId, newId)
+    assert _every_folder_link(dbConn) == {**linksBefore, (entityType, entityKey): newId}
+
+
+def test_an_emptied_folder_that_craft_will_not_delete_is_reported(
+    dbConn, craftSettings, fakeClient, tree, monkeypatch,
+):
+    before, oldId = _snapshot(fakeClient), _linked(dbConn, "category", "1")
+    monkeypatch.setattr(fakeClient, "delete_folder", _refuse)
+    _change_emoji(dbConn, "A11")
+    summary = _craft(dbConn, craftSettings)
+
+    newId = _linked(dbConn, "category", "1")
+    foldersAfter, documentsAfter = _snapshot(fakeClient)
+    assert foldersAfter.pop(oldId) == before[0][oldId]
+    assert (foldersAfter, documentsAfter) == _expected_after_move(before, oldId, newId)
+    assert len(summary["warnings"]) == 1
+    assert "delete it by hand in Craft" in summary["warnings"][0]
+
+
+def _rekey(client, old, new):
+    client.folders = [
+        (new if fid == old else fid, name, new if parent == old else parent) for fid, name, parent in client.folders
+    ]
+    client.documents = [(d, title, new if folder == old else folder) for d, title, folder in client.documents]
+
+
+def test_a_new_folder_that_craft_rekeys_during_the_move_is_followed(
+    dbConn, craftSettings, fakeClient, tree, monkeypatch,
+):
+    before, oldId, realMove = _snapshot(fakeClient), _linked(dbConn, "category", "1"), fakeClient.move_folders
+
+    def move_then_rekey(folderIds, parentFolderId):
+        realMove(folderIds, parentFolderId)
+        _rekey(fakeClient, parentFolderId, "folder-rekeyed")
+
+    monkeypatch.setattr(fakeClient, "move_folders", move_then_rekey)
+    _change_emoji(dbConn, "A11")
+    assert _craft(dbConn, craftSettings)["warnings"] == []
+    assert _linked(dbConn, "category", "1") == "folder-rekeyed"
+    assert _snapshot(fakeClient) == _expected_after_move(before, oldId, "folder-rekeyed")
+
+
+def test_the_sync_ends_if_the_new_folder_is_missing_from_the_listing(
+    dbConn, craftSettings, fakeClient, tree, monkeypatch,
+):
+    """*going on would create every folder inside it a second time*"""
+    before, oldId, realListing = _snapshot(fakeClient), _linked(dbConn, "category", "1"), fakeClient.list_folders
+
+    def without_new_folder():
+        def strip(items):
+            return [dict(i, folders=strip(i["folders"])) for i in items if not i["name"].endswith(_NEW_EMOJI)]
+        return strip(realListing())
+
+    monkeypatch.setattr(fakeClient, "list_folders", without_new_folder)
+    _change_emoji(dbConn, "A11")
+    with pytest.raises(CraftApiError):
+        _craft(dbConn, craftSettings)
+    assert fakeClient.foldersDeleted == []
+
+    monkeypatch.setattr(fakeClient, "list_folders", realListing)
+    assert _craft(dbConn, craftSettings)["warnings"] == []
+    assert _snapshot(fakeClient) == _expected_after_move(before, oldId, _linked(dbConn, "category", "1"))
+
+
+def test_a_new_folder_deleted_by_hand_part_way_is_forgotten(
+    dbConn, craftSettings, fakeClient, tree, monkeypatch,
+):
+    before, oldId, real = _snapshot(fakeClient), _linked(dbConn, "category", "1"), fakeClient.move_documents
+    monkeypatch.setattr(fakeClient, "move_documents", _refuse)
+    _change_emoji(dbConn, "A11")
+    _craft(dbConn, craftSettings)
+    abandonedId = _linked(dbConn, "category:next", "1")
+    fakeClient.folders = [folder for folder in fakeClient.folders if folder[0] != abandonedId]
+
+    monkeypatch.setattr(fakeClient, "move_documents", real)
+    assert _craft(dbConn, craftSettings)["warnings"] == []
+    assert _snapshot(fakeClient) == _expected_after_move(before, oldId, _linked(dbConn, "category", "1"))

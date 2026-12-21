@@ -101,13 +101,11 @@ class craft_sync(object):
         self.client = CraftClient(
             apiUrl=apiUrl, apiToken=apiToken, budget=self.retryBudget, announce=announce,
         )
-        self.foldersCreated = 0
         self.documentsCreated = 0
         self.documentsRepaired = 0
         self.indexesRefreshed = 0
         self.linkRowsWritten = 0
-        self.folderIndex = {}
-        # FINDS AN ID'S FOLDER BY ITS LINK. BUILT BY `_load_folder_index`.
+        # FINDS AN ENTITY'S FOLDER BY ITS LINK. BUILT BY `get`, BECAUSE IT LISTS THE SPACE.
         self.renamer = None
         # LAZY PER-FOLDER INDEX OF EXISTING DOCUMENT TITLES, FOR ADOPTION.
         self.documentIndex = {}
@@ -136,7 +134,7 @@ class craft_sync(object):
         """
         self.log.debug("starting the ``get`` method")
 
-        self._load_folder_index()
+        self.renamer = craft_rename(log=self.log, dbConn=self.dbConn, client=self.client)
         rootFolderIds = self._ensure_root_folders()
 
         for domain, rootKey in _DOMAIN_ROOT_KEY.items():
@@ -146,39 +144,13 @@ class craft_sync(object):
 
         self.log.debug("completed the ``get`` method")
         return {
-            "folders_created": self.foldersCreated + self.renamer.foldersCreated,
+            "folders_created": self.renamer.foldersCreated,
             "documents_created": self.documentsCreated,
             "documents_repaired": self.documentsRepaired,
             "indexes_refreshed": self.indexesRefreshed,
             "link_rows_written": self.linkRowsWritten,
             "warnings": list(self.renamer.warnings),
         }
-
-    def _load_folder_index(self):
-        """
-        *index every folder already in the Craft space by parent id and name*
-
-        Craft re-keys a folder to a new permanent id once the app syncs it,
-        so a folder id recorded on an earlier run cannot be trusted (see
-        `CraftClient.create_folder`). Matching the live space on
-        `(parentFolderId, name)` instead makes each sync self-healing: stale
-        ids are refreshed, and a folder that already exists is adopted rather
-        than duplicated.
-        """
-        self.folderIndex = {}
-        folderPlaces = {}
-
-        def index_level(items, parentFolderId):
-            for item in items:
-                self.folderIndex[(parentFolderId, item["name"])] = item["id"]
-                folderPlaces[item["id"]] = (parentFolderId, item["name"])
-                index_level(item.get("folders") or [], item["id"])
-
-        index_level(self.client.list_folders(), None)
-        self.renamer = craft_rename(
-            log=self.log, dbConn=self.dbConn, client=self.client,
-            folderIndex=self.folderIndex, folderPlaces=folderPlaces,
-        )
 
     def _ensure_root_folders(self):
         """
@@ -225,7 +197,9 @@ class craft_sync(object):
                 for idRow in db.list_ids(self.dbConn, domain, category["category_id"]):
                     idName = folders.display_name(idRow["folder_name"])
                     idKey = str(idRow["id_id"])
-                    idFolderId, idUrl = self._ensure_id_folder(idKey, idName, categoryFolderId)
+                    idFolderId, idUrl = self._ensure_folder(
+                        "id", idKey, idName, parentFolderId=categoryFolderId,
+                    )
                     documentId, _docUrl = self._ensure_document("id:index", idKey, idName, idFolderId)
                     self._write_link_row(
                         "id:index", idKey, _DocumentRef(documentId, idName, idFolderId),
@@ -271,12 +245,16 @@ class craft_sync(object):
 
     def _ensure_folder(self, entityType, entityKey, name, parentFolderId=None):
         """
-        *adopt the matching folder already in the Craft space, otherwise create it*
+        *find the entity's linked Craft folder and carry it over to this name, or adopt or create one*
 
-        Identity comes from the live space - `(parentFolderId, name)` against
-        the index built by `_load_folder_index` - not from `craft_links`,
-        because Craft re-keys folder ids behind our back. The link row is
-        rewritten every run so both the id and the deep link stay current.
+        The linked folder comes first, because the name changes when a title
+        or an emoji does (see `craft_rename`). An entity with no linked folder
+        in this parent adopts the folder that has its name, unless that folder
+        is linked to another entity.
+
+        The link row is rewritten every run, because Craft re-keys a folder to
+        a new permanent id once the app syncs it (see
+        `CraftClient.create_folder`).
 
         **Key Arguments:**
 
@@ -289,45 +267,16 @@ class craft_sync(object):
 
         - ``folderId``, ``url`` -- the linked Craft folder's id and deep link
         """
-        folderId = self.folderIndex.get((parentFolderId, name))
+        folderId = self.renamer.linked_folder(entityType, entityKey, name, parentFolderId)
         if folderId is None:
-            folderId = self.client.create_folder(name, parentFolderId=parentFolderId)
-            self.folderIndex[(parentFolderId, name)] = folderId
-            self.foldersCreated += 1
-
-        url = self.client.folder_deep_link(folderId, name)
-        db.upsert_craft_link(self.dbConn, entityType, entityKey, craftFolderId=folderId, craftUrl=url)
-        return folderId, url
-
-    def _ensure_id_folder(self, idKey, name, categoryFolderId):
-        """
-        *find the ID's linked Craft folder and carry it over to this name, or adopt or create one*
-
-        Only IDs are followed through a rename. An area or category whose
-        name changes still gets a new folder from `_ensure_folder`.
-
-        **Key Arguments:**
-
-        - ``idKey`` -- the ID's `id_id`, cast to text
-        - ``name`` -- the folder's name, mirroring its on-disk folder name
-        - ``categoryFolderId`` -- the category's Craft folder id
-
-        **Return:**
-
-        - ``folderId``, ``url`` -- the linked Craft folder's id and deep link
-        """
-        folderId = self.renamer.linked_folder(idKey, name, categoryFolderId)
+            folderId = self.renamer.find_by_name(entityType, entityKey, parentFolderId, name)
         if folderId is None:
-            if self.renamer.find_by_name(idKey, categoryFolderId, name) is None:
-                # ANY FOLDER WITH THIS NAME IS ANOTHER ID'S, SO IT MUST NOT BE ADOPTED.
-                # `renamer` SHARES THIS DICT, SO THE NAME READS AS FREE THERE TOO, BUT
-                # ONLY UNTIL `_ensure_folder` BELOW RECORDS THE NEW FOLDER UNDER IT.
-                self.folderIndex.pop((categoryFolderId, name), None)
-            return self._ensure_folder("id", idKey, name, parentFolderId=categoryFolderId)
+            folderId = self.renamer.create_folder(name, parentFolderId)
+
         # THE FOLDER'S OWN NAME, NOT `name`: A FOLDER THAT COULD NOT BE RENAMED
         # IS STILL FOUND BY THE NAME RECORDED IN ITS LINK.
         url = self.client.folder_deep_link(folderId, self.renamer.folderPlaces[folderId][1])
-        db.upsert_craft_link(self.dbConn, "id", idKey, craftFolderId=folderId, craftUrl=url)
+        db.upsert_craft_link(self.dbConn, entityType, entityKey, craftFolderId=folderId, craftUrl=url)
         return folderId, url
 
     def _ensure_document(self, entityType, entityKey, title, folderId=None):
