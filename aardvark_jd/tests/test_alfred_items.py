@@ -269,7 +269,7 @@ def test_the_command_rows_share_the_one_list_with_the_entities():
     })
 
     assert [row["title"] for row in payload["items"]] == [
-        "add_area", "add_category", "add_id", "add_project", "archive", "set_emoji",
+        "add_area", "add_category", "add_id", "add_project", "rename", "archive", "set_emoji",
     ]
 
 
@@ -306,7 +306,7 @@ def test_the_entities_come_before_the_command_rows():
     })
 
     assert payload["items"][0]["title"] not in {
-        "add_area", "add_category", "add_id", "add_project", "archive", "set_emoji",
+        "add_area", "add_category", "add_id", "add_project", "rename", "archive", "set_emoji",
     }
     assert payload["items"][-1]["title"] == "set_emoji"
 
@@ -480,3 +480,58 @@ def test_the_domain_letter_pick_carries_no_entity_leftovers():
     row = items.domain_letter_payload(_contract(entities=[]))["items"][0]
 
     assert "mods" not in row and "uid" not in row and "skipknowledge" not in row
+
+
+# ------------------------------------------------------------- the rename pick
+
+def _renameContract():
+    contract = _mixedContract()
+    contract["entities"] += [
+        _entity(id="areas:A11.09", code="A11.09", type="id", title="Archive"),
+        _entity(id="projects:P11.10", code="P11.10", type="id", domain="projects", title="Website, relaunched"),
+    ]
+    return contract
+
+
+def test_the_rename_pick_lists_ids_and_projects_but_no_reserved_ids():
+    payload = items.rename_payload(_renameContract())
+
+    assert [row["variables"]["id"] for row in payload["items"]] == ["A11.10", "P11.10"]
+
+
+def test_the_rename_pick_carries_the_bare_current_title_and_hands_on_an_empty_field():
+    """*whatever `arg` carries can appear in the next step's text field, and a code there would be typed into the title*"""
+    row = items.rename_payload(_renameContract())["items"][1]
+
+    assert row["variables"]["current_title"] == "Website, relaunched"
+    assert row["arg"] == ""
+    assert row["valid"] is True
+
+
+def test_the_rename_pick_says_so_when_there_is_no_id_to_rename():
+    contract = _renameContract()
+    contract["entities"] = [_entity(code="A11", type="category")]
+
+    payload = items.rename_payload(contract)
+
+    assert [row["title"] for row in payload["items"]] == ["No ID to rename yet"]
+    assert payload["items"][0]["valid"] is False
+
+
+def test_the_rename_pick_leaves_out_an_id_whose_code_cannot_be_read():
+    """*a Script Filter that raises shows an empty list, so one odd record must not hide the rest*"""
+    contract = _renameContract()
+    contract["entities"] = [_entity(code="not a code", type="id"), *contract["entities"]]
+
+    payload = items.rename_payload(contract)
+
+    assert [row["variables"]["id"] for row in payload["items"]] == ["A11.10", "P11.10"]
+
+
+def test_the_rename_pick_forwards_a_contract_error():
+    payload = items.rename_payload({
+        "aardvark_json": json_output.AARDVARK_JSON_VERSION,
+        "error": {"kind": "no_system", "message": "no aardvark system found"},
+    })
+
+    assert payload["items"][0]["title"] == "no aardvark system found"

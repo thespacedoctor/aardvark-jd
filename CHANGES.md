@@ -3,6 +3,7 @@ g
 
 **Unreleased**
 
+- **FEATURE:** the Alfred workflow has a `rename` command: choose an ID or project under `av`, type the new title and confirm.
 - **FEATURE:** `aardvark rename <ref> <title>` changes the title of an ID or project, and renames its folder, its index entry and its item in every mirror. In Craft, which cannot rename a folder, the contents move into a new folder and the old one is deleted once it is confirmed empty.
 - **ENHANCEMENT:** `--json --wait` on a mutating command now prints its JSON result when a mirror fails, then exits with code 1. Before, it exited first and printed nothing on stdout. The warning stays on stderr, and `sync` stays `waited`. The `mirrors synced` line also moves to stderr under `--json`, so stdout holds only the JSON object. This covers `add_area`, `add_category`, `add_id`, `add_project`, `rename`, `set_emoji` and `archive`. Without `--json`, nothing changes.
 - **ENHANCEMENT:** a sync that cannot give an item its new name leaves it alone, keeps its link, and reports it with the drift reason `not-renamed`. An expired token, a rate limit or an outage still ends that mirror's sync and is recorded as such.

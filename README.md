@@ -114,6 +114,8 @@ Type `av` in Alfred to search the whole index at once - by Johnny Decimal refere
 | ⌥ | Opens a terminal tab at the folder |
 | ⌃ | Shows Craft, Todoist, Google Drive and Dropbox as four rows, offering to sync any that is not yet mirrored |
 
+The same list has a row for each command that changes the tree: `add_area`, `add_category`, `add_id`, `add_project`, `rename`, `archive` and `set_emoji`. Each one asks you to confirm before it changes anything.
+
 Two settings are available under Alfred's **Configure Workflow…**: `AARDVARK_TERMINAL_APP`, the app the ⌥ handoff opens (empty means iTerm when it is installed, and Terminal otherwise), and `AARDVARK_BINARY`, an explicit path to the `aardvark` command that overrides the recorded one.
 
 Remove the workflow with:
