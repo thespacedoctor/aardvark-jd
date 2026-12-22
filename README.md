@@ -30,6 +30,7 @@ Documentation for aardvark is hosted by [Read the Docs](https://aardvark-jd.read
 * `fd` to find in the index by keyword or phrase, or with no argument to print the whole index as a tree; pass a Johnny Decimal reference (`A`, `A10-19`, `A11`, `A11.10`) to browse or jump straight to that branch
 * `cd <target>` to change directory straight into a domain, area, category or ID's folder - tab-completes the same references as `fd` (needs `av shell_init`, see Shell completion below)
 * `rename <ref> <title>` to change the title of an ID or project - the folder, the index and every mirror follow, and the Johnny Decimal code stays the same
+* `adopt [<ref>]` to bring the index in line with ID and project folders that you renamed by hand, for example in Finder - a sync warns you about them, and leaves their items in every mirror as they are until you adopt them
 * `archive <ref>` to retire an area, category or project ID - the folder moves to its nearest `09_archive` folder on disk (and in Google Drive, best-effort in Craft/Todoist), the entry is flagged archived in the database, and its Johnny Decimal number becomes free for reuse
 * `open` with no argument launches an arrow-key picker through Areas/Resources/Projects down to an ID, seeded from the current directory when it resolves to one
 * shell tab completion for commands, references and flag values, and (via `aardvark shell_init zsh|bash`) a working `cd` - see Shell completion below
@@ -113,6 +114,8 @@ Type `av` in Alfred to search the whole index at once - by Johnny Decimal refere
 | ⌘ | Reveals the folder in Finder |
 | ⌥ | Opens a terminal tab at the folder |
 | ⌃ | Shows Craft, Todoist, Google Drive and Dropbox as four rows, offering to sync any that is not yet mirrored |
+
+The same list has a row for each command that changes the tree: `add_area`, `add_category`, `add_id`, `add_project`, `rename`, `archive` and `set_emoji`. Each one asks you to confirm before it changes anything.
 
 Two settings are available under Alfred's **Configure Workflow…**: `AARDVARK_TERMINAL_APP`, the app the ⌥ handoff opens (empty means iTerm when it is installed, and Terminal otherwise), and `AARDVARK_BINARY`, an explicit path to the `aardvark` command that overrides the recorded one.
 

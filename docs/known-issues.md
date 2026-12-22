@@ -73,7 +73,7 @@ boundary; the impact is a broken screen, not disclosure. That is why it is a
 medium, not a high.
 
 **Why it was left.** The `--help-all` one-liner was safe and in scope. The full fix
-touches the docopt usage lines and the six `*_create.sh` wrappers, which is a real
+touches the docopt usage lines and the seven `*_create.sh` wrappers, which is a real
 change rather than a one-liner, and it was raised mid-slice.
 
 **What a fix needs.** A `--` separator in every affected usage line, so free-text
@@ -87,7 +87,7 @@ positionals cannot be read as flags. Verified against docopt 0.6.2:
    `--json` as a third positional and fails.
 3. The Alfred call sites must move `--json` (and `-t`, `-e`) before the `--` too:
    `"$aardvarkBinary" add_id --json "${category}" -- "${title}" "${description}"`.
-   Six create scripts change.
+   Seven create scripts change.
 
 Post-`--` tokens become `Argument`s before `extras()` runs, so this closes the
 `-h` / `--version` path as well as `--help-all`.
@@ -97,21 +97,15 @@ Post-`--` tokens become `Argument`s before `extras()` runs, so this closes the
 non-`--json` Alfred call site of a free-text command. A comment on that function
 records the constraint.
 
-## A renamed ID's Todoist link to Craft is one sync behind
+## A new Craft folder's Todoist link can die after the sync ends
 
-**Status:** open. Raised while building `aardvark rename` (DY-2804).
+**Status:** open, accepted (DY-2808). The rest of the original issue is fixed: a full sync now ends with a pass that updates the Todoist descriptions, so a renamed or new project links to its Craft folder after one sync.
 
-**What is wrong.** Craft cannot rename a folder, so a renamed ID gets a new Craft
-folder with a new link. Todoist syncs before Craft, so the project description
-written in that sync still links to the old Craft folder, which the Craft sync then
-deletes. The link is dead until the next sync. A new project has the same delay: its
-description gains a Craft link only on the second sync.
+**What is wrong.** Craft can give a new folder a different permanent ID some time after the folder is created, and the first ID then stops working. If that happens after the sync ends, the Craft link in the Todoist description is dead until the next full sync, which repairs it.
 
-**Why it was left.** The order `gdrive -> todoist -> craft` is fixed, because the
-Craft link row needs the Todoist link.
+**Why it was left.** Aardvark cannot tell when Craft has settled on an ID. Waiting for it, or scheduling another sync, was ruled out.
 
-**What a fix needs.** A second pass over the Todoist descriptions when a Craft sync
-has changed an ID's folder.
+**What to do.** Run `aardvark craft_sync`.
 
 ## A killed Craft sync can leave an empty folder that blocks a rename
 

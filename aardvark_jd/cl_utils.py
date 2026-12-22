@@ -10,6 +10,7 @@ Usage:
     aardvark add_id <category> <title> <description> [--json] [-w] [-s <pathToSettingsFile>]
     aardvark add_project <category> <projectTitle> [-t <templateName>] [--json] [-w] [-s <pathToSettingsFile>]
     aardvark rename <ref> <title> [--json] [-w] [-s <pathToSettingsFile>]
+    aardvark adopt [<ref>] [--json] [-w] [-s <pathToSettingsFile>]
     aardvark archive <ref> [-y] [--json] [-w] [-s <pathToSettingsFile>]
     aardvark fd [<term>...] [--json] [--archived] [-s <pathToSettingsFile>]
     aardvark cd <target> [-s <pathToSettingsFile>]
@@ -34,6 +35,7 @@ Commands:
     add_id                                 add a new Johnny Decimal ID to an existing category
     add_project                            create a new project (a Johnny Decimal ID) in an existing project category, from a template or blank
     rename                                 change the title of an existing Johnny Decimal ID (projects included), renaming it in every mirror
+    adopt                                  bring the index in line with ID folders renamed by hand (projects included), or with one if you give its ref
     archive                                retire an area, category or ID to the nearest archive folder, freeing its number
     fd                                     browse the index as a tree, or find in it by Johnny Decimal ref, keyword or phrase
     cd                                     change directory into a domain, area, category or ID's folder
@@ -107,6 +109,7 @@ from aardvark_jd.__version__ import __version__
 from aardvark_jd.add_area import add_area
 from aardvark_jd.add_category import add_category
 from aardvark_jd.add_id import add_id
+from aardvark_jd.adopt import adopt
 from aardvark_jd.archive import archive
 from aardvark_jd.browse import browse
 from aardvark_jd.connect_dropbox import connect_dropbox
@@ -384,10 +387,10 @@ def main(arguments=None):
                         )
                         _maybe_sync_craft(log, indexDbConn, settings)
                     else:
-                        syncFailed = _dispatch(a, log, indexDbConn, settings)
-                        if syncFailed:
-                            # A WAITED SYNC LEFT A MIRROR FAILED. THE COMMAND'S RESULT,
-                            # JSON INCLUDED, IS ALREADY PRINTED, SO ONLY THE EXIT CODE IS LEFT.
+                        isIncomplete = _dispatch(a, log, indexDbConn, settings)
+                        if isIncomplete:
+                            # A WAITED SYNC LEFT A MIRROR FAILED, OR `adopt` LEFT AN ID. THE COMMAND'S
+                            # RESULT, JSON INCLUDED, IS ALREADY PRINTED, SO ONLY THE EXIT CODE IS LEFT.
                             sys.exit(1)
             finally:
                 indexDbConn.close()
@@ -684,7 +687,7 @@ def _dispatch(a, log, indexDbConn, settings):
 
     **Return:**
 
-    - ``syncFailed`` -- `True` when `--wait` ran a sync that left a mirror failed. The caller exits non-zero, after the command's result has been printed.
+    - ``isIncomplete`` -- `True` when `--wait` ran a sync that left a mirror failed, or `adopt` could not adopt everything. The caller exits non-zero, after the command's result has been printed.
     """
     sync = SyncOutcome("none", False)
 
@@ -796,6 +799,9 @@ def _dispatch(a, log, indexDbConn, settings):
                 corrections=details["corrections"], suggestions=details["suggestions"],
             )
 
+    elif a["adopt"]:
+        return _adopt(a, log, indexDbConn, settings)
+
     elif a["fd"]:
         if a.get("jsonFlag"):
             _fd_json(a, log, indexDbConn, settings)
@@ -849,6 +855,54 @@ def _dispatch(a, log, indexDbConn, settings):
             print(f"opened {label}  {serviceLabel}  {url}")
 
     return sync.failed
+
+
+def _adopt(a, log, indexDbConn, settings):
+    """
+    *run `adopt`, print what it did, and hand the adopted IDs to the sync*
+
+    **Key Arguments:**
+
+    - ``a`` -- the friendly-named docopt arguments dict
+    - ``log`` -- logger
+    - ``indexDbConn`` -- an open SQLite connection to the active system's index
+    - ``settings`` -- the aardvark settings dict
+
+    **Return:**
+
+    - ``isIncomplete`` -- `True` if something could not be adopted, or a waited sync left a mirror failed
+    """
+    jsonRequested = a.get("jsonFlag")
+    adopted, notAdopted, warnings = adopt(
+        log=log, dbConn=indexDbConn, ref=a["ref"], interactive=_json_interactive(jsonRequested),
+    ).get()
+
+    if not jsonRequested:
+        for item in adopted:
+            print(f"{item.code}  {item.folderPath}")
+        if not adopted and not notAdopted:
+            print(f"{a['ref'].upper()} already matches its folder" if a["ref"] else "every ID folder matches the index")
+        for message in [*notAdopted, *warnings]:
+            print(f"warning: {message}", file=sys.stderr)
+
+    sync = _hand_off_sync(a, log, indexDbConn, settings) if adopted else SyncOutcome("none", False)
+    if jsonRequested:
+        entities = [
+            record for item in adopted for record in json_output.entity_records(
+                db.entities_with_links(indexDbConn, entityType="id", rowKey=item.idKey)
+            )
+        ]
+        _print_json(json_output.result_envelope(
+            "adopt", entities=entities, sync=sync.label, warnings=warnings,
+            not_adopted=[
+                {
+                    "code": problem.code, "kind": problem.kind,
+                    "message": str(problem), "folders": problem.folderNames,
+                }
+                for problem in notAdopted
+            ],
+        ))
+    return sync.failed or bool(notAdopted)
 
 
 def _json_requested(arguments):

@@ -3,12 +3,17 @@ g
 
 **Unreleased**
 
+- **FEATURE:** the Alfred workflow has a `rename` command: choose an ID or project under `av`, type the new title and confirm.
 - **FEATURE:** `aardvark rename <ref> <title>` changes the title of an ID or project, and renames its folder, its index entry and its item in every mirror. In Craft, which cannot rename a folder, the contents move into a new folder and the old one is deleted once it is confirmed empty.
+- **FEATURE:** `aardvark adopt [<ref>]` updates the index, and then the mirrors, to match ID and project folders that were renamed by hand. It changes nothing when it is not clear which folder belongs to an ID.
+- **ENHANCEMENT:** a sync no longer changes the mirrored items of an ID whose folder is missing. It warns you to run `aardvark adopt`. If the folder of an area or category is missing, the sync leaves everything in it as it is and warns once.
+- **ENHANCEMENT:** `rename` suggests `aardvark adopt` when the folder of the ID is missing.
 - **ENHANCEMENT:** `--json --wait` on a mutating command now prints its JSON result when a mirror fails, then exits with code 1. Before, it exited first and printed nothing on stdout. The warning stays on stderr, and `sync` stays `waited`. The `mirrors synced` line also moves to stderr under `--json`, so stdout holds only the JSON object. This covers `add_area`, `add_category`, `add_id`, `add_project`, `rename`, `set_emoji` and `archive`. Without `--json`, nothing changes.
 - **ENHANCEMENT:** a sync that cannot give an item its new name leaves it alone, keeps its link, and reports it with the drift reason `not-renamed`. An expired token, a rate limit or an outage still ends that mirror's sync and is recorded as such.
 - **ENHANCEMENT:** the stored reason for a failed or incomplete sync is now short. It gives the number of items and the first message, and cuts long API responses.
 - **ENHANCEMENT:** changing `system.name` in the settings file now renames the system's root Todoist project and root Google Drive folder at the next sync, instead of creating a second one. Todoist needs one sync with this version first, to record its root project.
 - **FIXED:** the Craft connection ID, access credentials and control characters no longer appear in error messages, the log, stored drift reasons or command output. A `connect_*` or `*_sync` command that cannot reach a service now prints a clear error instead of a traceback.
+- **FIXED:** a full sync now ends by updating out-of-date Todoist descriptions, so a renamed or new project links to its Craft folder after one sync instead of two.
 - **FIXED:** a Todoist project is linked as soon as it is created, so a sync that fails straight afterwards no longer leads to a second project when the item is renamed.
 - **FIXED:** a sync no longer adopts a Google Drive folder, Todoist project or Craft ID folder by name if it is already linked to another item. It also ignores archived and deleted Todoist projects.
 - **FIXED:** `archive` forgets the cached Dropbox links of the archived folder only. A `_` or `%` in the folder name could also match its neighbors.
