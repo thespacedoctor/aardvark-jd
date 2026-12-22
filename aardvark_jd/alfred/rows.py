@@ -103,8 +103,9 @@ def argument_items(query, backLabel):
         {
             "title": parsed["title"] or "(no title yet)",
             "subtitle": parse.parse_subtitle(parsed),
-            "arg": parsed["title"],
-            "valid": True,
+            # EMPTY, BECAUSE THE EMOJI STEP MAY RECEIVE THIS AS ITS QUERY
+            "arg": "",
+            "valid": bool(parsed["title"]),
             "variables": {
                 "action": "confirm",
                 "title": parsed["title"],
@@ -516,7 +517,8 @@ def template_items(templateNames):
     step = [{
         "title": "Blank project",
         "subtitle": "README.md, input/, output/",
-        "arg": "blank",
+        # EMPTY, BECAUSE THE TITLE STEP MAY RECEIVE THIS AS ITS QUERY
+        "arg": "",
         "valid": True,
         "variables": {"action": "template", "templateName": "blank"},
     }]
@@ -524,7 +526,7 @@ def template_items(templateNames):
         step.append({
             "title": name,
             "subtitle": "unzip this template into the new project folder",
-            "arg": name,
+            "arg": "",
             "valid": True,
             "variables": {"action": "template", "templateName": name},
         })

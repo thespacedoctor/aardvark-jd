@@ -329,14 +329,22 @@ def test_the_reference_pick_lists_only_the_valid_parents():
     """*`add_id` hangs an ID off a category, so an area or another ID is not a choice*"""
     payload = items.reference_payload(_mixedContract(), "category")
 
-    assert [item["arg"] for item in payload["items"]] == ["A11"]
+    assert [item["variables"]["category"] for item in payload["items"]] == ["A11"]
 
 
 def test_the_reference_pick_hands_on_the_code_the_command_takes():
     payload = items.reference_payload(_mixedContract(), "category")
 
-    assert payload["items"][0]["arg"] == "A11"
     assert payload["items"][0]["variables"]["category"] == "A11"
+
+
+@pytest.mark.parametrize("payload", [
+    items.reference_payload(_mixedContract(), None),
+    items.domain_letter_payload(_mixedContract()),
+], ids=["reference", "domain letter"])
+def test_a_pick_hands_on_no_text_that_could_fill_the_next_field(payload):
+    """*the next step takes typed text, and may receive a pick's `arg` as its query*"""
+    assert {item["arg"] for item in payload["items"]} == {""}
 
 
 def test_the_reference_pick_says_so_when_there_is_nothing_to_pick():
@@ -411,14 +419,14 @@ def test_the_reference_pick_can_scope_to_one_domain():
 
     payload = items.reference_payload(contract, "category", domain="projects")
 
-    assert [item["arg"] for item in payload["items"]] == ["P11"]
+    assert [item["variables"]["category"] for item in payload["items"]] == ["P11"]
 
 
 def test_the_reference_pick_can_take_any_entity_type():
     """*`archive` and `set_emoji` target an area, a category or an ID alike*"""
     payload = items.reference_payload(_mixedContract(), None)
 
-    assert [item["arg"] for item in payload["items"]] == ["A10-19", "A11", "A11.10"]
+    assert [item["variables"]["ref"] for item in payload["items"]] == ["A10-19", "A11", "A11.10"]
 
 
 def test_the_any_entity_reference_pick_carries_a_ref_variable():
@@ -437,7 +445,7 @@ def test_a_reference_row_carries_the_entity_title_forward():
     and `set_emoji`'s emoji step loses its `pick_emoji` seed.
     """
     rows = items.reference_payload(_mixedContract(), None)["items"]
-    row = next(r for r in rows if r["arg"] == "A11.10")
+    row = next(r for r in rows if r["variables"]["ref"] == "A11.10")
 
     assert row["variables"]["entity_title"] == row["title"]
     assert "A11.10" in row["variables"]["entity_title"]
@@ -450,7 +458,7 @@ def test_a_reference_row_carries_the_entity_title_forward():
 def test_the_domain_letter_pick_offers_areas_resources_and_projects():
     payload = items.domain_letter_payload(_contract(entities=[]))
 
-    assert [item["arg"] for item in payload["items"]] == ["A", "R", "P"]
+    assert [item["variables"]["domainLetter"] for item in payload["items"]] == ["A", "R", "P"]
     assert "Areas" in payload["items"][0]["title"]
 
 
