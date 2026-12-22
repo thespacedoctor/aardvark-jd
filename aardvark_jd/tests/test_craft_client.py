@@ -108,6 +108,21 @@ def test_folder_deep_link_uses_the_openfolder_route(monkeypatch):
     assert url == "craftdocs://openfolder?folderId=folder-1&spaceId=space-1&title=03%20A.REAS%F0%9F%A7%AD"
 
 
+def test_the_space_id_costs_one_call_however_often_it_is_needed(monkeypatch):
+    calls = []
+
+    def fakeRequest(self, method, url, **kwargs):
+        calls.append(url)
+        return FakeResponse(json_body=_CONNECTION_RESPONSE)
+
+    monkeypatch.setattr(requests.Session, "request", fakeRequest)
+    client = CraftClient(apiUrl=_API_URL, apiToken="tok")
+
+    assert [client.space_id(), client.space_id()] == ["space-1", "space-1"]
+    client.folder_deep_link("folder-1", "03 AREAS")
+    assert calls == [f"{_API_URL}/connection"]
+
+
 def test_create_document_fetches_connection_info_only_once(monkeypatch):
     connectionCalls = []
 

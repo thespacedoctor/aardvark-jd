@@ -182,3 +182,71 @@ def test_a_second_archive_of_a_reused_number_does_not_collide(seeded):
     _c2, secondPath, _w2 = archive(log=log, dbConn=conn, ref="A11.10", settings=settings).get()
     assert firstPath != secondPath
     assert os.path.isdir(firstPath) and os.path.isdir(secondPath)
+
+
+# ---------------------------------------------------------------------- #
+# archiving while a Craft sync has not finished moving a folder
+# ---------------------------------------------------------------------- #
+
+class _BannerClient(object):
+    banners = []
+
+    def __init__(self, apiUrl, apiToken):
+        pass
+
+    def add_block(self, _documentId, markdown, position="end"):
+        self.banners.append(markdown)
+
+
+def _link_craft_folder(conn, entityType, entityKey, name):
+    db.upsert_craft_link(
+        conn, entityType, entityKey, craftFolderId=f"folder {name}",
+        craftUrl=f"craftdocs://openfolder?folderId=x&spaceId=s&title={name.replace(' ', '%20')}",
+    )
+
+
+@pytest.mark.parametrize("isUnfinished", [False, True])
+@pytest.mark.parametrize("ref,entityType", [("A11.10", "id"), ("A11", "category"), ("A10-19", "area")])
+def test_archiving_names_both_craft_folders_of_an_unfinished_move(
+    seeded, monkeypatch, ref, entityType, isUnfinished,
+):
+    """*half of the notes can be in either folder*"""
+    conn, _rootPath, settings = seeded
+    monkeypatch.setattr("aardvark_jd.craft_client.CraftClient", _BannerClient)
+    monkeypatch.setattr(_BannerClient, "banners", [])
+    _link_craft_folder(conn, entityType, "1", "old name")
+    db.upsert_craft_link(conn, "id:index", "1", craftDocumentId="doc-1")
+    if isUnfinished:
+        _link_craft_folder(conn, f"{entityType}:next", "1", "new name")
+    settings = {**settings, "craft": {"enabled": True, "api_url": "https://x", "api_token": "t"}}
+
+    _code, _path, warnings = archive(log=log, dbConn=conn, ref=ref, settings=settings).get()
+
+    messages = [warnings[-1], *_BannerClient.banners]
+    assert len(messages) == (2 if entityType == "id" else 1)
+    for message in messages:
+        assert ("'old name'" in message and "'new name'" in message) == isUnfinished
+    if isUnfinished:
+        assert not any("safe to delete" in message for message in messages)
+        assert "check both" in warnings[-1]
+    elif entityType == "id":
+        assert "safe to delete" in _BannerClient.banners[0]
+    assert db.get_craft_link(conn, f"{entityType}:next", "1") is None
+
+
+@pytest.mark.parametrize("ref,forgotten", [
+    ("A11", {"areas.11.01_inbox"}),
+    ("A10-19", {"areas.11.01_inbox", "areas.10.system", "areas.10.02_llm"}),
+])
+def test_archiving_forgets_the_craft_links_of_its_system_folders(seeded, ref, forgotten):
+    """*the next category with this number must not follow links into the archived one*"""
+    conn, _rootPath, settings = seeded
+    keys = {"areas.11.01_inbox", "areas.10.system", "areas.10.02_llm", "areas.system", "root.areas"}
+    for key in keys:
+        for entityType in ("system_folder", "system_folder:next"):
+            db.upsert_craft_link(conn, entityType, key, craftFolderId="f")
+
+    archive(log=log, dbConn=conn, ref=ref, settings=settings).get()
+
+    left = {(row["entity_type"], row["entity_key"]) for row in conn.execute("SELECT * FROM craft_links")}
+    assert left == {(t, k) for t in ("system_folder", "system_folder:next") for k in keys - forgotten}

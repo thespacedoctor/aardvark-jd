@@ -8,6 +8,7 @@ import yaml
 from docopt import docopt
 
 from aardvark_jd import cl_utils
+from aardvark_jd.tests import test_craft_sync
 
 doc = cl_utils.__doc__
 
@@ -232,81 +233,19 @@ def test_main_emoji_flag_skips_the_picker(isolatedHome, monkeypatch, capsys):
 _CRAFT_API_URL = "https://connect.craft.do/links/abc123/api/v1"
 
 
-class FakeCraftClient(object):
-    """*records every folder/document/block created or deleted, without any HTTP calls*
-
-    Models the real API's read-delete-insert index refresh - see the
-    identical fake in `test_craft_sync.py` for the full rationale.
+class FakeCraftClient(test_craft_sync.FakeCraftClient):
     """
+    *the fake from `test_craft_sync.py`, but with each `add_block` call kept as one block*
 
-    def __init__(self, apiUrl, apiToken):
-        self.apiUrl = apiUrl
-        self.apiToken = apiToken
-        self._counter = 0
-        self.folders = []
-        self.documents = []
-        self.blocksAdded = []
-        self.blocksDeleted = []
-        self._documentContent = {}
-
-    def _next_id(self, prefix):
-        self._counter += 1
-        return f"{prefix}-{self._counter}"
-
-    def list_folders(self):
-        """*rebuild the nested tree the real `GET /folders` returns, from what's been created*"""
-
-        def children_of(parentFolderId):
-            return [
-                {"id": folderId, "name": name, "folders": children_of(folderId)}
-                for folderId, name, parent in self.folders if parent == parentFolderId
-            ]
-
-        return children_of(None)
-
-    def folder_deep_link(self, folderId, title):
-        return f"craftdocs://openfolder?folderId={folderId}&spaceId=space-1&title={title}"
-
-    def create_folder(self, name, parentFolderId=None):
-        folderId = self._next_id("folder")
-        self.folders.append((folderId, name, parentFolderId))
-        return folderId
-
-    def create_document(self, title, folderId=None):
-        documentId = self._next_id("doc")
-        self.documents.append((documentId, title, folderId))
-        self._documentContent[documentId] = []
-        return documentId, f"https://craft.example/doc/{documentId}"
-
-    def list_documents(self, folderId):
-        return [
-            {"id": documentId, "title": title}
-            for documentId, title, parent in self.documents
-            if parent == folderId
-        ]
-
-    def _deep_link(self, itemId):
-        return f"https://craft.example/doc/{itemId}"
+    An index of several lines then never matches what is stored, so every sync
+    rewrites it. The tests here use that to see that a sync has run.
+    """
 
     def add_block(self, documentId, markdown, position="end"):
         blockId = self._next_id("block")
         self.blocksAdded.append((documentId, markdown, blockId))
         self._documentContent.setdefault(documentId, []).append((blockId, markdown))
         return blockId
-
-    def get_block(self, blockId):
-        content = self._documentContent.get(blockId, [])
-        return {"id": blockId, "content": [{"id": bId, "markdown": md} for bId, md in content]}
-
-    def delete_blocks(self, blockIds):
-        self.blocksDeleted.extend(blockIds)
-        blockIdSet = set(blockIds)
-        for documentId, items in self._documentContent.items():
-            self._documentContent[documentId] = [(bId, md) for bId, md in items if bId not in blockIdSet]
-
-    def index_bodies(self):
-        """*every index markdown body ever added, in write order - includes content later replaced*"""
-        return [markdown for _documentId, markdown, _blockId in self.blocksAdded]
 
 
 @pytest.fixture

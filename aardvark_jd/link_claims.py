@@ -59,9 +59,6 @@ def is_claimed_by_another(dbConn, mirror, itemId, entityType, entityKey):
             f"SELECT entity_type, entity_key FROM {tableName} WHERE {idColumn} = ?", (itemId,),
         )
     } - {entity}
-    if mirror == "craft":
-        # CRAFT FOLLOWS ONLY THE LINKS OF IDS. EVERYTHING ELSE IS MATCHED BY NAME.
-        claimants = {claimant for claimant in claimants if claimant[0] == "id"}
     if not claimants:
         return False
 
@@ -76,7 +73,7 @@ def _indexed_entity(linkType, linkKey):
     """*the `(entityType, entityKey)` in the index that a link row belongs to*"""
     if linkType == "container":
         return "system_folder", linkKey
-    # `id:previous` AND `id:index` BELONG TO THE ID ITSELF
+    # `id:next` AND `id:index` BELONG TO THE ID ITSELF
     return linkType.split(":")[0], linkKey
 
 

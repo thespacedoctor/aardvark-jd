@@ -268,7 +268,7 @@ CREATE INDEX IF NOT EXISTS idx_search_index_title ON search_index(title);
 # BUMP WHEN `_BASE_SCHEMA` CHANGES IN A WAY THAT AN ALREADY-INITIALISED
 # DATABASE CAN'T PICK UP VIA THE `IF NOT EXISTS` DDL ALONE (E.G. A WIDENED
 # `CHECK` CONSTRAINT), AND ADD THE ONE-OFF REBUILD TO `_migrate_schema`.
-_SCHEMA_VERSION = "6"
+_SCHEMA_VERSION = "7"
 
 
 def _migrate_schema(dbConn):
@@ -407,6 +407,34 @@ def _migrate_to_v6(dbConn):
     pass
 
 
+def _migrate_to_v7(dbConn):
+    """
+    *turn a half-finished Craft move the right way round*
+
+    `rename` used to link an ID to its new Craft folder at the start of a
+    move, and keep the old folder under `id:previous`. Now the ID stays linked
+    to the old folder, and the new one is kept under `id:next`, until the move
+    is finished - see `craft_rename`.
+
+    An ID can already have an `id:next` row, if this database was used with
+    v7, then with an older aardvark, and now with v7 again. The older aardvark
+    wrote its `id:previous` row later, so that one is kept.
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    """
+    dbConn.execute(
+        "DELETE FROM craft_links WHERE entity_type = 'id:next' "
+        "AND entity_key IN (SELECT entity_key FROM craft_links WHERE entity_type = 'id:previous')"
+    )
+    dbConn.execute(
+        "UPDATE craft_links SET entity_type = 'id:next' WHERE entity_type = 'id' "
+        "AND entity_key IN (SELECT entity_key FROM craft_links WHERE entity_type = 'id:previous')"
+    )
+    dbConn.execute("UPDATE craft_links SET entity_type = 'id' WHERE entity_type = 'id:previous'")
+
+
 # ORDERED LADDER OF ONE-OFF MIGRATIONS. A DATABASE STAMPED WITH VERSION `N`
 # RUNS EVERY ENTRY AFTER `N`, IN ORDER. ADD NEW STEPS TO THE END AND BUMP
 # `_SCHEMA_VERSION` TO MATCH.
@@ -415,6 +443,7 @@ _MIGRATIONS = (
     ("4", _migrate_to_v4),
     ("5", _migrate_to_v5),
     ("6", _migrate_to_v6),
+    ("7", _migrate_to_v7),
 )
 _MIGRATION_VERSIONS = [version for version, _migration in _MIGRATIONS]
 
@@ -982,48 +1011,73 @@ def get_craft_link(dbConn, entityType, entityKey):
     ).fetchone()
 
 
-def start_craft_folder_move(dbConn, idKey, oldFolderId, oldUrl, newFolderId, newUrl):
+def start_craft_folder_move(dbConn, entityType, entityKey, newFolderId, newUrl):
     """
-    *point an ID at its new Craft folder, and remember the old one until it has been emptied*
+    *remember the new Craft folder that an entity's contents are being moved into*
 
-    Both rows land in one commit, so an interrupted sync can always tell
-    which folder is being emptied into which - see `craft_rename`.
+    The entity's own link stays on the old folder until the move is finished,
+    so an interrupted sync can always tell which folder is being emptied into
+    which - see `craft_rename`.
 
     **Key Arguments:**
 
     - ``dbConn`` -- an open SQLite connection
-    - ``idKey`` -- the ID's `id_id`, cast to text
-    - ``oldFolderId`` -- the Craft folder being replaced
-    - ``oldUrl`` -- the old folder's deep link, or `None`
-    - ``newFolderId`` -- the Craft folder replacing it
+    - ``entityType`` -- the entity's type, e.g. `"category"`
+    - ``entityKey`` -- the entity's key, unique within its type
+    - ``newFolderId`` -- the Craft folder being filled
     - ``newUrl`` -- the new folder's deep link, or `None`
     """
-    for entityType, folderId, url in (
-        ("id:previous", oldFolderId, oldUrl), ("id", newFolderId, newUrl),
-    ):
-        dbConn.execute(
-            "INSERT INTO craft_links(entity_type, entity_key, craft_folder_id, craft_url) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(entity_type, entity_key) DO UPDATE SET "
-            "craft_folder_id = excluded.craft_folder_id, craft_url = excluded.craft_url, "
-            "synced_at = strftime('%Y-%m-%d %H:%M:%S','now')",
-            (entityType, idKey, folderId, url),
-        )
+    _set_craft_folder(dbConn, f"{entityType}:next", entityKey, newFolderId, newUrl)
     dbConn.commit()
 
 
-def finish_craft_folder_move(dbConn, idKey):
+def finish_craft_folder_move(dbConn, entityType, entityKey, newFolderId, newUrl):
     """
-    *forget an ID's old Craft folder, now that nothing is left in it*
+    *link an entity to its new Craft folder, now that nothing is left in the old one*
+
+    Both changes land in one commit, or neither does.
 
     **Key Arguments:**
 
     - ``dbConn`` -- an open SQLite connection
-    - ``idKey`` -- the ID's `id_id`, cast to text
+    - ``entityType`` -- the entity's type, e.g. `"category"`
+    - ``entityKey`` -- the entity's key, unique within its type
+    - ``newFolderId`` -- the Craft folder that now holds the contents
+    - ``newUrl`` -- the new folder's deep link, or `None`
     """
+    with dbConn:
+        _set_craft_folder(dbConn, entityType, entityKey, newFolderId, newUrl)
+        _delete_craft_link(dbConn, f"{entityType}:next", entityKey)
+
+
+def cancel_craft_folder_move(dbConn, entityType, entityKey):
+    """
+    *forget the new Craft folder of a move, leaving the entity's own link as it is*
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    - ``entityType`` -- the entity's type, e.g. `"category"`
+    - ``entityKey`` -- the entity's key, unique within its type
+    """
+    with dbConn:
+        _delete_craft_link(dbConn, f"{entityType}:next", entityKey)
+
+
+def _delete_craft_link(dbConn, linkType, entityKey):
+    """*delete one `craft_links` row. Does not commit*"""
+    dbConn.execute("DELETE FROM craft_links WHERE entity_type = ? AND entity_key = ?", (linkType, entityKey))
+
+
+def _set_craft_folder(dbConn, linkType, entityKey, folderId, url):
+    """*point one `craft_links` row at a folder, replacing its id and link together. Does not commit*"""
     dbConn.execute(
-        "DELETE FROM craft_links WHERE entity_type = 'id:previous' AND entity_key = ?", (idKey,),
+        "INSERT INTO craft_links(entity_type, entity_key, craft_folder_id, craft_url) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(entity_type, entity_key) DO UPDATE SET "
+        "craft_folder_id = excluded.craft_folder_id, craft_url = excluded.craft_url, "
+        "synced_at = strftime('%Y-%m-%d %H:%M:%S','now')",
+        (linkType, entityKey, folderId, url),
     )
-    dbConn.commit()
 
 
 def upsert_todoist_link(
@@ -1497,7 +1551,7 @@ def delete_entity_links(dbConn, entityType, entityKey):
     Called on archive so the next sync neither refreshes nor re-links the
     entity. Craft link rows are keyed by several entity types for the one
     entity (`id` for its folder, `id:index` for its index document,
-    `id:previous` for a folder a rename is still emptying), so those
+    `id:next` for a folder a rename is still filling), so those
     variants are cleared alongside.
 
     Does not commit - see `delete_area`.
@@ -1511,8 +1565,30 @@ def delete_entity_links(dbConn, entityType, entityKey):
     for table in ("craft_links", "todoist_links", "gdrive_links"):
         dbConn.execute(
             f"DELETE FROM {table} WHERE entity_type IN (?, ?, ?) AND entity_key = ?",
-            (entityType, f"{entityType}:index", f"{entityType}:previous", str(entityKey)),
+            (entityType, f"{entityType}:index", f"{entityType}:next", str(entityKey)),
         )
+
+
+def delete_craft_system_folder_links_with_prefix(dbConn, keyPrefix):
+    """
+    *forget the Craft links of every system folder whose key starts with `keyPrefix`*
+
+    The companion of `delete_system_folders_with_prefix`: the next category
+    with this number has the same keys, and must not follow links into the
+    archived one.
+
+    Does not commit - see `delete_area`.
+
+    **Key Arguments:**
+
+    - ``dbConn`` -- an open SQLite connection
+    - ``keyPrefix`` -- the folder-key prefix, e.g. `"areas.11."`
+    """
+    dbConn.execute(
+        "DELETE FROM craft_links WHERE entity_type IN ('system_folder', 'system_folder:next') "
+        "AND substr(entity_key, 1, ?) = ?",
+        (len(keyPrefix), keyPrefix),
+    )
 
 
 def delete_dropbox_links_with_prefix(dbConn, pathPrefix):

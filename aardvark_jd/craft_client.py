@@ -180,6 +180,19 @@ class CraftClient(object):
             return None
         return template.replace("{blockId}", itemId)
 
+    def space_id(self):
+        """
+        *the id of the space this connection opens, or `None` if Craft does not give it*
+
+        Read from the cached connection metadata, so it costs at most one
+        call in the life of the client.
+
+        **Return:**
+
+        - ``spaceId`` -- the space's id, or `None`
+        """
+        return (self._connection_info().get("space") or {}).get("id")
+
     def folder_deep_link(self, folderId, title):
         """
         *build a deep link that opens a folder in the Craft app*
@@ -198,7 +211,7 @@ class CraftClient(object):
 
         - ``url`` -- the folder's deep-link URL, or `None` if the space id was unavailable
         """
-        spaceId = (self._connection_info().get("space") or {}).get("id")
+        spaceId = self.space_id()
         if not spaceId:
             return None
         return f"craftdocs://openfolder?folderId={quote(folderId)}&spaceId={quote(spaceId)}&title={quote(title)}"
