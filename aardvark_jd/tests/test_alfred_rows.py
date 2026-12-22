@@ -154,6 +154,20 @@ def test_a_typed_argument_step_leads_with_the_parse():
     assert items[1]["variables"]["action"] == "back"
 
 
+def test_the_argument_step_hands_on_no_text_that_could_fill_the_emoji_field():
+    """*the emoji step uses whatever its field holds, so a title there would become the emoji*"""
+    items = rows.argument_items("Cardiologist, GP referrals", "Choose a different category")
+
+    assert items[0]["arg"] == ""
+
+
+def test_a_description_without_a_title_cannot_be_confirmed():
+    items = rows.argument_items(", GP referrals", "Choose a different category")
+
+    assert items[0]["title"] == "(no title yet)"
+    assert items[0]["valid"] is False
+
+
 def test_the_argument_step_shows_no_code_and_no_folder_path():
     """*showing the JD code next to the title field invites typing the code into the title*"""
     items = rows.argument_items("Cardiologist", "Choose a different category")
@@ -252,15 +266,15 @@ def test_set_emoji_confirmation_carries_the_ref_and_the_new_emoji():
 def test_the_template_pick_leads_with_the_blank_scaffold():
     items = rows.template_items(["site-v1.zip", "site-v2.zip"])
 
-    assert items[0]["arg"] == "blank"
-    assert [item["arg"] for item in items] == ["blank", "site-v1.zip", "site-v2.zip"]
-    assert items[1]["variables"]["templateName"] == "site-v1.zip"
+    assert [item["variables"]["templateName"] for item in items] == ["blank", "site-v1.zip", "site-v2.zip"]
+    # THE TITLE FIELD COMES NEXT, AND MAY RECEIVE `arg` AS ITS QUERY
+    assert {item["arg"] for item in items} == {""}
 
 
 def test_the_template_pick_is_just_blank_when_there_are_no_zips():
     items = rows.template_items([])
 
-    assert [item["arg"] for item in items] == ["blank"]
+    assert [item["variables"]["templateName"] for item in items] == ["blank"]
 
 
 # ----------------------------------------- slice 3: the title-only step (add_project)
