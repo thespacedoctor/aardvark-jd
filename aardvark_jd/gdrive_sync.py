@@ -34,7 +34,7 @@ Author
 : David Young
 """
 
-from aardvark_jd import codes, db, folders, http_retry, link_claims
+from aardvark_jd import codes, db, folders, hand_renames, http_retry, link_claims
 from aardvark_jd.gdrive_client import GDriveApiError, GDriveClient
 
 # `root.index` IS DELIBERATELY ABSENT - IT HOLDS `aardvark.db`.
@@ -87,6 +87,8 @@ class gdrive_sync(object):
         self.childNames = {}
         # ONE MESSAGE PER FOLDER THAT COULD NOT BE GIVEN ITS NEW NAME.
         self.warnings = []
+        # WHAT HAS NO FOLDER ON DISK UNDER ITS RECORDED NAME. SEE `hand_renames`.
+        self.leftAlone = frozenset()
 
         gdriveSettings = self.settings.get("gdrive") or {}
         if not gdriveSettings.get("enabled"):
@@ -120,6 +122,8 @@ class gdrive_sync(object):
         """
         self.log.debug("starting the ``get`` method")
 
+        found = hand_renames.survey(self.dbConn)
+        self.leftAlone = found.leftAlone
         workspaceId = self._ensure_workspace_root()
         self._prefetch_existing_tree(workspaceId)
         rootFolderIds = self._ensure_root_folders(workspaceId)
@@ -132,7 +136,7 @@ class gdrive_sync(object):
         summary = {
             "folders_created": self.foldersCreated,
             "link_rows_written": self.linkRowsWritten,
-            "warnings": list(self.warnings),
+            "warnings": [*hand_renames.sync_warnings(found), *self.warnings],
         }
 
         self.log.debug("completed the ``get`` method")
@@ -328,6 +332,9 @@ class gdrive_sync(object):
         hand is adopted rather than shadowed by a duplicate. A folder that
         belongs to another entity is not adopted.
 
+        Nothing is done for an entity in `leftAlone`, or inside a parent that
+        has no Drive folder.
+
         **Key Arguments:**
 
         - ``entityType`` -- the entity's type, e.g. `"area"`
@@ -337,10 +344,12 @@ class gdrive_sync(object):
 
         **Return:**
 
-        - ``folderId``, ``url`` -- the folder's Drive id and web URL
+        - ``folderId``, ``url`` -- the folder's Drive id and web URL, both `None` for an entity left alone that has never been synced
         """
-        self._children(parentId)
         link = db.get_gdrive_link(self.dbConn, entityType, entityKey)
+        if parentId is None or (entityType, entityKey) in self.leftAlone:
+            return (link["gdrive_folder_id"], link["gdrive_url"]) if link else (None, None)
+        self._children(parentId)
         linkedId = link["gdrive_folder_id"] if link else None
         if linkedId in self.childNames[parentId]:
             folderId = linkedId

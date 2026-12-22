@@ -21,8 +21,10 @@ Author
 
 from aardvark_jd import spell_check
 from aardvark_jd.alfred import items, parse
+from aardvark_jd.rename import EMPTY_TITLE_MESSAGE
 
 CREATE_ROW_TITLE = "Create as typed"
+RENAME_ROW_TITLE = "Rename as typed"
 
 # TEACHING THE LEARNED VOCABULARY NEEDS ITS OWN EXPLICIT MODIFIER, WHICH IS A
 # DELIBERATE DIVERGENCE FROM THE CLI. THE TERMINAL TEACHES A WORD WHEN THE
@@ -114,7 +116,39 @@ def argument_items(query, backLabel):
     ]
 
 
-def title_only_items(query, backLabel):
+def _current_title_row(currentTitle):
+    """
+    *the title an ID has now, with Return or Tab putting it in the field to edit*
+
+    An invalid item with an `autocomplete` value is Alfred's documented way
+    to fill the text field on Return instead of moving to the next step.
+
+    **Key Arguments:**
+
+    - ``currentTitle`` -- the title as the index holds it
+
+    **Return:**
+
+    - ``row`` -- the Alfred item dict
+    """
+    return {
+        "title": f"Current title: {currentTitle}",
+        "subtitle": "↩ or ⇥ puts it in the text field, ready to edit",
+        "valid": False,
+        "autocomplete": currentTitle,
+    }
+
+
+def _empty_title_row():
+    """*the CLI's refusal of an empty title, shown before there is anything to confirm*"""
+    return {
+        "title": EMPTY_TITLE_MESSAGE,
+        "subtitle": "Type a title to carry on",
+        "valid": False,
+    }
+
+
+def title_only_items(query, backLabel, currentTitle=None):
     """
     *the argument step for a command that takes a title and nothing else*
 
@@ -124,10 +158,14 @@ def title_only_items(query, backLabel):
     it leads while the field is empty and steps aside once there is
     something to lose.
 
+    `rename` passes `currentTitle`, which adds the current title above the
+    back row and, while the field is empty, the CLI's own refusal.
+
     **Key Arguments:**
 
     - ``query`` -- the raw text of the title field
     - ``backLabel`` -- what the back row says, e.g. "Choose a different template"
+    - ``currentTitle`` -- the title being replaced, for `rename`, shown as its own row. Default `None`.
 
     **Return:**
 
@@ -141,9 +179,11 @@ def title_only_items(query, backLabel):
     ```
     """
     back = back_row(backLabel)
+    currentRows = [_current_title_row(currentTitle)] if currentTitle else []
     title = (query or "").strip()
     if not title:
-        return [back]
+        refusalRows = [_empty_title_row()] if currentTitle is not None else []
+        return [*currentRows, *refusalRows, back]
 
     return [
         {
@@ -153,6 +193,7 @@ def title_only_items(query, backLabel):
             "valid": True,
             "variables": {"action": "confirm", "title": title, "description": ""},
         },
+        *currentRows,
         back,
     ]
 
@@ -171,7 +212,7 @@ def _confirm_subtitle(title, description, emoji, titleOnly):
     ) + _emoji_suffix(emoji)
 
 
-def confirmation_items(parsed, suggestions, emoji=None, titleOnly=False):
+def confirmation_items(parsed, suggestions, emoji=None, titleOnly=False, commitTitle=CREATE_ROW_TITLE):
     """
     *the confirmation screen: what will be created, and every correction offered against it*
 
@@ -184,11 +225,12 @@ def confirmation_items(parsed, suggestions, emoji=None, titleOnly=False):
     - ``parsed`` -- a `parse.title_and_description` result
     - ``suggestions`` -- the contract's `suggestions` array for that title, or `None`
     - ``emoji`` -- the emoji settled on the emoji step, for `add_area` and `add_category`. Default `None`, for the commands with no emoji step.
-    - ``titleOnly`` -- drop the description field, for `add_project`, whose docopt line takes only a title. Default `False`.
+    - ``titleOnly`` -- drop the description field, for `add_project` and `rename`, whose docopt lines take only a title. Default `False`.
+    - ``commitTitle`` -- what the row that commits says. Default "Create as typed"; `rename` passes `RENAME_ROW_TITLE`.
 
     **Return:**
 
-    - ``items`` -- the Alfred item dicts, "Create as typed" first
+    - ``items`` -- the Alfred item dicts, the row that commits first
 
     **Usage:**
 
@@ -208,7 +250,7 @@ def confirmation_items(parsed, suggestions, emoji=None, titleOnly=False):
         createVariables["emoji"] = emoji
 
     screen = [{
-        "title": CREATE_ROW_TITLE,
+        "title": commitTitle,
         "subtitle": subtitle,
         "arg": title,
         "valid": True,
@@ -274,7 +316,7 @@ def _correction_row(title, description, suggestion, emoji=None, titleOnly=False)
     }
 
 
-def success_items(entity):
+def success_items(entity, omitMirrors=()):
     """
     *what to do with the thing that was just created*
 
@@ -286,10 +328,11 @@ def success_items(entity):
     **Key Arguments:**
 
     - ``entity`` -- the `entity` record from the mutating result
+    - ``omitMirrors`` -- mirrors to leave out, by their key in `urls`. `rename` omits `craft`, because the sync that follows may replace the Craft folder. Default `()`.
 
     **Return:**
 
-    - ``items`` -- reveal, handoff, then the four mirrors
+    - ``items`` -- reveal, handoff, then the mirrors
 
     **Usage:**
 
@@ -300,6 +343,10 @@ def success_items(entity):
     """
     folderPath = entity.get("folder_path", "")
     label = f"{entity.get('code', '')}  {entity.get('title', '')}".strip()
+    mirrorRows = [
+        row for row in items.destination_items(entity.get("urls") or {}, entity.get("title", ""))
+        if row["variables"]["mirror"] not in omitMirrors
+    ]
 
     return [
         {
@@ -316,7 +363,7 @@ def success_items(entity):
             "valid": True,
             "variables": {"action": "handoff"},
         },
-        *items.destination_items(entity.get("urls") or {}, entity.get("title", "")),
+        *mirrorRows,
     ]
 
 

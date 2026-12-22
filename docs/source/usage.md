@@ -9,6 +9,7 @@
         aardvark add_id <category> <title> <description> [--json] [-w] [-s <pathToSettingsFile>]
         aardvark add_project <category> <projectTitle> [-t <templateName>] [--json] [-w] [-s <pathToSettingsFile>]
         aardvark rename <ref> <title> [--json] [-w] [-s <pathToSettingsFile>]
+        aardvark adopt [<ref>] [--json] [-w] [-s <pathToSettingsFile>]
         aardvark archive <ref> [-y] [--json] [-w] [-s <pathToSettingsFile>]
         aardvark fd [<term>...] [--json] [--archived] [-s <pathToSettingsFile>]
         aardvark cd <target> [-s <pathToSettingsFile>]
@@ -33,6 +34,7 @@
         add_id                                 add a new Johnny Decimal ID to an existing category
         add_project                            create a new project (a Johnny Decimal ID) in an existing project category, from a template or blank
         rename                                 change the title of an existing Johnny Decimal ID (projects included), renaming it in every mirror
+        adopt                                  bring the index in line with ID folders renamed by hand (projects included), or with one if you give its ref
         archive                                retire an area, category or ID to the nearest archive folder, freeing its number
         fd                                     browse the index as a tree, or find in it by Johnny Decimal ref, keyword or phrase
         cd                                     change directory into a domain, area, category or ID's folder

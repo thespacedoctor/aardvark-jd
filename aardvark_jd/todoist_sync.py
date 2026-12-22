@@ -31,7 +31,7 @@ Author
 : David Young
 """
 
-from aardvark_jd import db, doc_links, dropbox_client, folders, http_retry, link_claims
+from aardvark_jd import db, doc_links, dropbox_client, folders, hand_renames, http_retry, link_claims
 from aardvark_jd.dropbox_client import DropboxClient
 from aardvark_jd.todoist_client import TodoistApiError, TodoistClient
 
@@ -97,6 +97,8 @@ class todoist_sync(object):
         self.warnings = []
         # PROJECTS THAT TODOIST SAID THIS ACCOUNT MAY NOT EDIT.
         self.readOnlyIds = set()
+        # WHAT HAS NO FOLDER ON DISK UNDER ITS RECORDED NAME. SEE `hand_renames`.
+        self.leftAlone = frozenset()
 
         self.rootPath = (settings.get("system") or {}).get("root_path")
         self.dropboxClient = None
@@ -122,6 +124,8 @@ class todoist_sync(object):
         """
         self.log.debug("starting the ``get`` method")
 
+        found = hand_renames.survey(self.dbConn)
+        self.leftAlone = found.leftAlone
         self._load_project_index()
         rootId = self._ensure_project(_CONTAINER_TYPE, "workspace", None, self.systemName)
 
@@ -139,8 +143,23 @@ class todoist_sync(object):
         return {
             "projects_created": self.projectsCreated,
             "descriptions_updated": self.descriptionsUpdated,
-            "warnings": list(self.warnings),
+            "warnings": [*hand_renames.sync_warnings(found, isMirrored=self._is_mirrored), *self.warnings],
         }
+
+    def refresh_descriptions(self):
+        """
+        *rewrite every out-of-date description, without creating, renaming or moving any project*
+
+        Craft syncs after Todoist and can give an entity a new link, so
+        `background_sync.run_mirrors` calls this once Craft has finished.
+        Call it on the instance whose `get()` has just run: that instance
+        knows which projects Todoist refuses to let this account edit.
+        An entity with no Todoist project is skipped.
+        """
+        for entityType, entityKey, folderPath in db.entity_rows_for_path_prefix(self.dbConn):
+            link = db.get_todoist_link(self.dbConn, entityType, entityKey)
+            if link and link["todoist_project_id"]:
+                self._sync_entity(entityType, entityKey, link["todoist_project_id"], folderPath)
 
     def _domain_root_name(self, systemFolderKey):
         """
@@ -157,6 +176,11 @@ class todoist_sync(object):
         systemFolder = db.get_system_folder(self.dbConn, systemFolderKey)
         return folders.display_name(systemFolder["folder_name"])
 
+    @staticmethod
+    def _is_mirrored(entityType, domain):
+        """*does Todoist hold this kind of entity, or anything inside it?*"""
+        return domain == "projects" or (domain == "areas" and entityType != "id")
+
     def _sync_areas_domain(self, areasParentId):
         """
         *mirror the `areas` domain's areas and categories, nested two deep, under `03 AREAS`*
@@ -168,6 +192,8 @@ class todoist_sync(object):
         for area in db.list_areas(self.dbConn, "areas"):
             areaName = folders.display_name(area["folder_name"])
             areaProjectId = self._ensure_project("area", str(area["area_id"]), areasParentId, areaName)
+            if areaProjectId is None:
+                continue
             self._sync_entity("area", str(area["area_id"]), areaProjectId, area["folder_path"])
 
             for category in db.list_categories(self.dbConn, "areas", areaId=area["area_id"]):
@@ -235,6 +261,8 @@ class todoist_sync(object):
         update that follows can fail, and a project with no link would be
         duplicated if its entity were renamed before the next sync.
 
+        Nothing is done for an entity in `leftAlone`.
+
         **Key Arguments:**
 
         - ``entityType`` -- the entity's `todoist_links` type
@@ -244,10 +272,12 @@ class todoist_sync(object):
 
         **Return:**
 
-        - ``projectId`` -- the linked, adopted or newly-created project's id
+        - ``projectId`` -- the linked, adopted or newly-created project's id, or `None` for an entity left alone that has never been synced
         """
         link = db.get_todoist_link(self.dbConn, entityType, entityKey)
         linkedId = link["todoist_project_id"] if link else None
+        if (entityType, entityKey) in self.leftAlone:
+            return linkedId
         if linkedId in self.projectPlaces:
             currentParentId, currentName = self.projectPlaces[linkedId]
             if currentParentId == parentId:
@@ -333,6 +363,9 @@ class todoist_sync(object):
         - ``projectId`` -- the entity's Todoist project id
         - ``folderPath`` -- the entity's own absolute folder path
         """
+        if (entityType, entityKey) in self.leftAlone:
+            # THE RECORDED PATH IS OUT OF DATE, SO A LINK TO IT WOULD BE DEAD.
+            return
         if projectId in self.readOnlyIds:
             # THE RENAME WAS JUST REFUSED, AND THIS WOULD BE TOO, ENDING THE SYNC.
             # THE STORED DESCRIPTION IS UNCHANGED, SO THE NEXT SYNC TRIES AGAIN.
