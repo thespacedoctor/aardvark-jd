@@ -37,22 +37,13 @@ separate table) plus a migration. Telling "genuinely stale, keep going" from
 `warning: craft sync failed` on every sync. A wrong-space connection surfaces
 within one manual sync. The junk documents are empty and reversible.
 
-## Remote error bodies are logged and persisted unsanitised
+## Remote error bodies are logged at full length
 
-**Status:** open. Pre-existing; noted during the same review.
+**Status:** open. The rest of the original issue was fixed in DY-2810: `http_retry` now removes control characters, credentials and the Craft connection ID from every quoted response body and connection error, for all four clients.
 
-**What is wrong.** `CraftClient` builds its `CraftApiError` message from
-`response.text` verbatim. `background_sync` logs that message and persists its
-first 300 characters into `sync_drift.last_failure_reason` with no control-character
-stripping. A gateway that echoes the request could persist a `Bearer` token to
-disk. `cl_utils` prints some sync failures to stderr without the `_printable`
-sanitiser that `_report_sync_outcome` uses, so control characters in a remote body
-can reach a real terminal.
+**What is wrong.** The stored drift reason is cut to 300 characters, but the log line, `archive` warnings and the errors that `connect_*` commands print still quote the whole response body. A service that answers with a long HTML page fills the log and the terminal.
 
-**What a fix needs.** Truncate and sanitise the failure reason at the boundary,
-preferring the structured `method` / `path` / `statusCode` fields now on
-`CraftApiError` over the raw body. Route every stderr sync-failure print through
-`_printable`. Add a length cap to anything derived from `responseText`.
+**What a fix needs.** A length limit in `http_retry.describe_failure`. `background_sync.classify_failure` reads the same message, and Google Drive can give its rate-limit reason late in the body, so the failure class has to be worked out before the text is cut.
 
 ## A help or version flag typed into a CLI field is echoed as command output
 

@@ -154,7 +154,8 @@ class DropboxClient(object):
 
         - ``accessToken`` -- a short-lived Dropbox access token
         """
-        response = self._session.post(
+        label = "dropbox token refresh"
+        response = http_retry.send_cleanly(label, lambda: self._session.post(
             self._TOKEN_URL,
             data={
                 "grant_type": "refresh_token",
@@ -163,9 +164,11 @@ class DropboxClient(object):
                 "client_secret": self.appSecret,
             },
             timeout=http_retry.HTTP_TIMEOUT,
-        )
+        ))
         if not response.ok:
-            raise DropboxApiError(f"dropbox token refresh failed ({response.status_code}): {response.text}")
+            raise DropboxApiError(
+                http_retry.describe_failure(label, response, (self.refreshToken, self.appSecret))
+            )
         return response.json()["access_token"]
 
     def _request(self, path, jsonBody):
@@ -182,14 +185,17 @@ class DropboxClient(object):
         - ``payload`` -- the parsed JSON response body
         """
         accessToken = self._access_token()
-        response = self._session.post(
+        label = f"dropbox API {path}"
+        response = http_retry.send_cleanly(label, lambda: self._session.post(
             f"{self._API_URL}{path}",
             headers={"Authorization": f"Bearer {accessToken}"},
             json=jsonBody,
             timeout=http_retry.HTTP_TIMEOUT,
-        )
+        ))
         if not response.ok:
-            raise DropboxApiError(f"dropbox API {path} failed ({response.status_code}): {response.text}")
+            raise DropboxApiError(http_retry.describe_failure(
+                label, response, (accessToken, self.refreshToken, self.appSecret),
+            ))
         return response.json()
 
     def shared_link(self, dropboxPath):
