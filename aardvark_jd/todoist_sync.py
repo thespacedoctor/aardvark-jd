@@ -142,6 +142,21 @@ class todoist_sync(object):
             "warnings": list(self.warnings),
         }
 
+    def refresh_descriptions(self):
+        """
+        *rewrite every out-of-date description, without creating, renaming or moving any project*
+
+        Craft syncs after Todoist and can give an entity a new link, so
+        `background_sync.run_mirrors` calls this once Craft has finished.
+        Call it on the instance whose `get()` has just run: that instance
+        knows which projects Todoist refuses to let this account edit.
+        An entity with no Todoist project is skipped.
+        """
+        for entityType, entityKey, folderPath in db.entity_rows_for_path_prefix(self.dbConn):
+            link = db.get_todoist_link(self.dbConn, entityType, entityKey)
+            if link and link["todoist_project_id"]:
+                self._sync_entity(entityType, entityKey, link["todoist_project_id"], folderPath)
+
     def _domain_root_name(self, systemFolderKey):
         """
         *the display name for a PARA root folder, mirroring `craft_sync`'s own root-folder naming*
