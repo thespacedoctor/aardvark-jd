@@ -15,7 +15,7 @@ Author
 import collections
 import os
 
-from aardvark_jd import codes, db, folders, spell_check
+from aardvark_jd import codes, db, folders, refs, spell_check
 
 
 # SHARED WITH THE ALFRED TITLE STEP, WHICH REFUSES AN EMPTY TITLE ITSELF.
@@ -76,12 +76,12 @@ class rename(object):
         self.log.debug("starting the ``get`` method")
 
         # EVERYTHING THAT CAN BE REFUSED IS REFUSED BEFORE ANY WRITE.
-        domain, idRow = self._resolve_id()
-        self._validate_title(domain, idRow, self.title)
+        domain, idRow = refs.resolve_user_id(self.dbConn, self.ref, "rename")
+        self.validate_title(domain, idRow, self.title)
         details = spell_check.checked_title_details(
             self.title, self.settings, self.log, interactive=self.interactive,
         )
-        self._validate_title(domain, idRow, details["title"])
+        self.validate_title(domain, idRow, details["title"])
         folderPath = self._apply_title(domain, idRow, details["title"])
         code = codes.format_id_code(domain, idRow["ac_number"], idRow["item_number"])
 
@@ -91,32 +91,13 @@ class rename(object):
             "suggestions": details["suggestions"],
         }
 
-    def _resolve_id(self):
-        """
-        *find the index row to rename, refusing anything that is not a user-created ID*
-
-        **Return:**
-
-        - ``domain``, ``idRow`` -- the ID's domain and its `ids` row
-        """
-        if not codes.is_id_ref(self.ref):
-            raise ValueError(
-                f"cannot rename '{self.ref}' - `rename` takes IDs only, projects included (e.g. \"A11.10\")"
-            )
-        domain, acNumber, itemNumber = codes.split_id_ref(self.ref)
-        if itemNumber < folders.MIN_ITEM_NUMBER:
-            raise ValueError(f"cannot rename '{self.ref}' - `.00` to `.09` are reserved system IDs")
-        idRow = db.get_id(self.dbConn, domain, acNumber, itemNumber)
-        if idRow is None:
-            raise ValueError(f"no ID '{self.ref}' in the index")
-        return domain, idRow
-
-    def _validate_title(self, domain, idRow, title):
+    @staticmethod
+    def validate_title(domain, idRow, title):
         """
         *refuse a title that cannot be part of a folder name*
 
         Run on the title as typed, and again on the one the spell-check
-        returns, since a correction can change it.
+        returns, since a correction can change it. `adopt` runs it too.
 
         **Key Arguments:**
 
@@ -131,7 +112,7 @@ class rename(object):
         if any(folders.is_unprintable(character) for character in title):
             # `ascii` SO THE MESSAGE SHOWS THE CHARACTER INSTEAD OF EMITTING IT.
             raise ValueError(f"the new title {ascii(title)} contains a control or other non-printable character")
-        nameBytes = len(self._folder_name(domain, idRow, title).encode("utf-8"))
+        nameBytes = len(rename._folder_name(domain, idRow, title).encode("utf-8"))
         if nameBytes > _MAX_FOLDER_NAME_BYTES:
             raise ValueError(
                 f"the new title is too long - its folder name would be {nameBytes} bytes, "
@@ -159,6 +140,12 @@ class rename(object):
         """
         oldState = _RowState(idRow["title"], idRow["folder_name"], idRow["folder_path"])
         oldFolderPath = oldState.folderPath.rstrip("/")
+        if not os.path.isdir(oldFolderPath):
+            code = codes.format_id_code(domain, idRow["ac_number"], idRow["item_number"])
+            raise ValueError(
+                f"'{oldFolderPath}' is not on disk - if you renamed the folder by hand, "
+                f"run `aardvark adopt {code}` first"
+            )
         newFolderName = self._folder_name(domain, idRow, title)
         newState = _RowState(title, newFolderName, f"{os.path.dirname(oldFolderPath)}/{newFolderName}")
 

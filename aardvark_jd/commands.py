@@ -44,6 +44,8 @@ COMMANDS = (
      ("projectCategory", COMPLETER_FREE)),
     ("rename", COMMON, "change the title of an existing Johnny Decimal ID (projects included), renaming it in every mirror",
      ("id", COMPLETER_FREE)),
+    ("adopt", COMMON, "bring the index in line with ID folders renamed by hand (projects included), or with one if you give its ref",
+     ("id",)),
     ("archive", COMMON, "retire an area, category or ID to the nearest archive folder, freeing its number",
      ("ref",)),
     ("fd", COMMON, "browse the index as a tree, or find in it by Johnny Decimal ref, keyword or phrase",

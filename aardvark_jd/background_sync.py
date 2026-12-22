@@ -72,9 +72,11 @@ STALE_LOCK_CUTOFF_SECONDS = (
 
 
 # THE DRIFT MARKER'S REASON CLASS FOR A MIRROR THAT SYNCED BUT DID NOT FINISH
-# RENAMING SOMETHING. WHAT TO DO ABOUT IT VARIES - A TAKEN NAME NEEDS THE USER,
-# AN UNFINISHED CRAFT MOVE ONLY NEEDS ANOTHER SYNC - SO EACH WARNING SAYS SO
-# ITSELF, AND NO READER OF THIS CLASS SHOULD ADD ADVICE OF ITS OWN.
+# RENAMING SOMETHING. DESPITE ITS NAME, IT ALSO COVERS ITEMS THAT THE SYNC LEFT
+# ALONE BECAUSE THEIR FOLDERS ARE NOT ON DISK. WHAT TO DO ABOUT IT VARIES - A
+# TAKEN NAME NEEDS THE USER, AN UNFINISHED CRAFT MOVE ONLY NEEDS ANOTHER SYNC -
+# SO EACH WARNING SAYS SO ITSELF, AND NO READER OF THIS CLASS SHOULD ADD ADVICE
+# OF ITS OWN.
 NOT_RENAMED = "not-renamed"
 
 
@@ -103,7 +105,7 @@ def _drift_reason(warnings):
     """*one short reason for a drift marker: how many items are affected, and the first one's message*"""
     if len(warnings) == 1:
         return warnings[0]
-    return f"{len(warnings)} items were not fully renamed; first: {warnings[0]}"
+    return f"{len(warnings)} items were not fully synced; first: {warnings[0]}"
 
 
 def classify_failure(error):
