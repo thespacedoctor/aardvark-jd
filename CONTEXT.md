@@ -84,7 +84,7 @@ kind: syncs differ in whether you wait for them, not in what they touch.
 _Avoid_: fast-path sync, incremental sync — no sync is scoped to what changed.
 
 **Background sync**:
-A sync a mutating command hands off and does not wait for. The seven mutating
+A sync a mutating command hands off and does not wait for. The mutating
 commands work this way, so they return without knowing whether the mirrors were
 reached.
 
@@ -100,6 +100,9 @@ re-walks the whole tree and rewrites what no longer matches.
 The per-mirror record of when each mirror last synced and last failed. Persistent,
 surfaced by the browse command, and the only way a background sync's failure
 becomes visible.
+
+**Adoption**:
+Updating the index to match an ID folder that was renamed outside aardvark. Always started by the user; sync only detects and warns.
 
 **Index document**:
 The generated content page a mirror holds for a section or category, rewritten

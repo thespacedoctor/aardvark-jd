@@ -13,8 +13,9 @@ exit. See `docs/adr/0001-mutating-commands-hand-sync-to-a-detached-process.md`.
 Three mechanisms live here:
 
 - **The spawn.** `spawn_detached` starts `craft_sync` - which already runs
-  `gdrive -> todoist -> craft` in the mandated order - in its own session,
-  with its streams at `/dev/null`, and returns immediately. One spawn of a
+  `gdrive -> todoist -> craft` in the mandated order, then a final pass
+  over the Todoist descriptions - in its own session, with its streams at
+  `/dev/null`, and returns immediately. One spawn of a
   command that already exists, and so no new sync code path.
 - **The lock.** At most one sync runs at a time, held by a lockfile beside
   `aardvark.db` inside `00_INDEX🗂️` (per-system by construction, and
@@ -71,9 +72,11 @@ STALE_LOCK_CUTOFF_SECONDS = (
 
 
 # THE DRIFT MARKER'S REASON CLASS FOR A MIRROR THAT SYNCED BUT DID NOT FINISH
-# RENAMING SOMETHING. WHAT TO DO ABOUT IT VARIES - A TAKEN NAME NEEDS THE USER,
-# AN UNFINISHED CRAFT MOVE ONLY NEEDS ANOTHER SYNC - SO EACH WARNING SAYS SO
-# ITSELF, AND NO READER OF THIS CLASS SHOULD ADD ADVICE OF ITS OWN.
+# RENAMING SOMETHING. DESPITE ITS NAME, IT ALSO COVERS ITEMS THAT THE SYNC LEFT
+# ALONE BECAUSE THEIR FOLDERS ARE NOT ON DISK. WHAT TO DO ABOUT IT VARIES - A
+# TAKEN NAME NEEDS THE USER, AN UNFINISHED CRAFT MOVE ONLY NEEDS ANOTHER SYNC -
+# SO EACH WARNING SAYS SO ITSELF, AND NO READER OF THIS CLASS SHOULD ADD ADVICE
+# OF ITS OWN.
 NOT_RENAMED = "not-renamed"
 
 
@@ -102,7 +105,7 @@ def _drift_reason(warnings):
     """*one short reason for a drift marker: how many items are affected, and the first one's message*"""
     if len(warnings) == 1:
         return warnings[0]
-    return f"{len(warnings)} items were not fully renamed; first: {warnings[0]}"
+    return f"{len(warnings)} items were not fully synced; first: {warnings[0]}"
 
 
 def classify_failure(error):
@@ -490,6 +493,26 @@ def spawn_detached(pathToSettingsFile=None, log=None):
 # the run itself
 # ---------------------------------------------------------------------- #
 
+def _is_abandoned(error):
+    """
+    *did this error use up the run's backoff budget, so that the run must not loop?*
+
+    Gated on the exception type alone. This is what prevents the detached
+    rate-limit hot loop, so it must not depend on how `classify_failure`
+    happens to categorise things today.
+    """
+    return isinstance(error, http_retry.BackoffBudgetExhausted)
+
+
+def _record_failure(log, dbConn, mirror, error):
+    """*log a mirror's failure, store its drift marker, and return it as `(mirror, reason, failureClass)`*"""
+    failureClass = classify_failure(error)
+    log.warning("%s sync failed (%s): %s", mirror, failureClass, error)
+    reason = http_retry.shorten(error)
+    db.record_sync_failure(dbConn, mirror, reason, failureClass)
+    return mirror, reason, failureClass
+
+
 def run_mirrors(log, dbConn, settings, announce=None):
     """
     *run the three mirrors in order, recording each one's outcome as a drift marker*
@@ -501,6 +524,12 @@ def run_mirrors(log, dbConn, settings, announce=None):
     link-row markdown it feeds differs from what was stored and is
     rewritten by the content comparison.
 
+    Craft runs last and can replace a link that Todoist has already
+    written into a description, so a final pass then updates the Todoist
+    descriptions that are out of date. It runs even if Craft failed,
+    because some folders may already have moved. It is skipped if Todoist
+    itself failed or the backoff budget is used up.
+
     **Key Arguments:**
 
     - ``log`` -- logger
@@ -510,7 +539,7 @@ def run_mirrors(log, dbConn, settings, announce=None):
 
     **Return:**
 
-    - ``failures`` -- a list of `(mirror, reason, failureClass)`, empty if every enabled mirror succeeded. A mirror that finished with warnings is listed with the class `NOT_RENAMED`.
+    - ``failures`` -- a list of `(mirror, reason, failureClass)`, empty if every enabled mirror succeeded. A mirror that finished with warnings is listed with the class `NOT_RENAMED`. Todoist is listed twice if it finished with warnings and the final pass then failed.
     - ``abandoned`` -- `True` if any mirror exhausted its backoff budget, so the run must not loop
     """
     from aardvark_jd.craft_sync import craft_sync
@@ -534,25 +563,22 @@ def run_mirrors(log, dbConn, settings, announce=None):
 
     failures = []
     abandoned = False
+    # SET ONLY ONCE TODOIST HAS SYNCED, WITH OR WITHOUT WARNINGS.
+    syncedTodoist = None
     for mirror, settingsKey, engine in engines:
         if not (settings.get(settingsKey) or {}).get("enabled"):
             continue
         try:
-            summary = engine(
+            worker = engine(
                 log=log, dbConn=dbConn, settings=settings, budget=budget, announce=announce,
-            ).get()
+            )
+            summary = worker.get()
         except Exception as error:  # noqa: BLE001 - one mirror's failure must not stop the others
-            failureClass = classify_failure(error)
-            # GATED ON THE EXCEPTION TYPE ALONE. THIS FLAG IS WHAT PREVENTS THE
-            # DETACHED RATE-LIMIT HOT LOOP, SO IT MUST NOT DEPEND ON HOW
-            # `classify_failure` HAPPENS TO CATEGORISE THINGS TODAY.
-            if isinstance(error, http_retry.BackoffBudgetExhausted):
-                abandoned = True
-            log.warning("%s sync failed (%s): %s", mirror, failureClass, error)
-            reason = http_retry.shorten(error)
-            db.record_sync_failure(dbConn, mirror, reason, failureClass)
-            failures.append((mirror, reason, failureClass))
+            abandoned = abandoned or _is_abandoned(error)
+            failures.append(_record_failure(log, dbConn, mirror, error))
         else:
+            if mirror == "todoist":
+                syncedTodoist = worker
             warnings = summary_warnings(summary)
             if not warnings:
                 db.record_sync_success(dbConn, mirror)
@@ -563,6 +589,14 @@ def run_mirrors(log, dbConn, settings, announce=None):
             db.record_sync_failure(dbConn, mirror, reason, NOT_RENAMED)
             failures.append((mirror, reason, NOT_RENAMED))
 
+    if syncedTodoist is None or abandoned or not budget.remainingSeconds:
+        return failures, abandoned
+    try:
+        syncedTodoist.refresh_descriptions()
+    except Exception as error:  # noqa: BLE001 - recorded as a Todoist failure, like any other
+        abandoned = _is_abandoned(error)
+        failures.append(_record_failure(log, dbConn, "todoist", error))
+    # NO SUCCESS MARKER HERE: IT WOULD ERASE A WARNING THE TODOIST SYNC JUST RECORDED.
     return failures, abandoned
 
 

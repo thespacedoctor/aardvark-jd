@@ -27,7 +27,7 @@ Author
 
 import collections
 
-from aardvark_jd import db, doc_links, dropbox_client, folders, http_retry, paths
+from aardvark_jd import db, doc_links, dropbox_client, folders, hand_renames, http_retry, paths
 from aardvark_jd.craft_client import CraftApiError, CraftClient
 from aardvark_jd.craft_rename import craft_rename, folder_unclear
 from aardvark_jd.dropbox_client import DropboxClient
@@ -109,6 +109,8 @@ class craft_sync(object):
         self.renamer = None
         # LAZY PER-FOLDER INDEX OF EXISTING DOCUMENT TITLES, FOR ADOPTION.
         self.documentIndex = {}
+        # WHAT HAS NO FOLDER ON DISK UNDER ITS RECORDED NAME. SEE `hand_renames`.
+        self.leftAlone = frozenset()
 
         self.rootPath = (settings.get("system") or {}).get("root_path")
         self.dropboxClient = None
@@ -134,6 +136,8 @@ class craft_sync(object):
         """
         self.log.debug("starting the ``get`` method")
 
+        found = hand_renames.survey(self.dbConn)
+        self.leftAlone = found.leftAlone
         self.renamer = craft_rename(log=self.log, dbConn=self.dbConn, client=self.client)
         rootFolderIds = self._ensure_root_folders()
 
@@ -149,7 +153,7 @@ class craft_sync(object):
             "documents_repaired": self.documentsRepaired,
             "indexes_refreshed": self.indexesRefreshed,
             "link_rows_written": self.linkRowsWritten,
-            "warnings": list(self.renamer.warnings),
+            "warnings": [*hand_renames.sync_warnings(found), *self.renamer.warnings],
         }
 
     def _ensure_root_folders(self):
@@ -264,6 +268,8 @@ class craft_sync(object):
         a new permanent id once the app syncs it (see
         `CraftClient.create_folder`).
 
+        Nothing is done for an entity in `leftAlone`.
+
         **Key Arguments:**
 
         - ``entityType`` -- the entity's type, e.g. `"area"`
@@ -273,16 +279,17 @@ class craft_sync(object):
 
         **Return:**
 
-        - ``folderId``, ``url`` -- the linked Craft folder's id and deep link. The id is `None` if it is not clear which folder is the entity's own: its links are kept, and nothing below it may be synced in this run.
+        - ``folderId``, ``url`` -- the linked Craft folder's id and deep link. The id is `None` for an entity left alone, or if it is not clear which folder is the entity's own: its links are kept, and nothing below it may be synced in this run.
         """
+        if (entityType, entityKey) in self.leftAlone:
+            return self._stored_link_only(entityType, entityKey)
         try:
             folderId = self.renamer.linked_folder(entityType, entityKey, name, parentFolderId)
             if folderId is None:
                 folderId = self.renamer.find_by_name(entityType, entityKey, parentFolderId, name)
         except folder_unclear as error:
             self.renamer.warnings.append(str(error))
-            link = db.get_craft_link(self.dbConn, entityType, entityKey)
-            return None, link["craft_url"] if link else None
+            return self._stored_link_only(entityType, entityKey)
         if folderId is None:
             folderId = self.renamer.create_folder(name, parentFolderId)
 
@@ -291,6 +298,11 @@ class craft_sync(object):
         url = self.client.folder_deep_link(folderId, self.renamer.folderPlaces[folderId][1])
         db.upsert_craft_link(self.dbConn, entityType, entityKey, craftFolderId=folderId, craftUrl=url)
         return folderId, url
+
+    def _stored_link_only(self, entityType, entityKey):
+        """*no folder id, so that nothing is synced, and the stored link, so that the parent's index still has it*"""
+        link = db.get_craft_link(self.dbConn, entityType, entityKey)
+        return None, link["craft_url"] if link else None
 
     def _ensure_document(self, entityType, entityKey, title, folderId=None):
         """

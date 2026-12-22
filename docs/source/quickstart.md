@@ -317,6 +317,53 @@ If more than one item has a problem, the warning gives the number of items and t
 - **A note added at the last moment can end up one level higher.** Aardvark deletes an old folder immediately after it finds the folder empty. If you add a note to that folder between the two steps, Craft puts the note in the parent folder. The note is not lost.
 - **A folder with the old name can be taken for the original.** Aardvark finds a folder by its Craft ID. If that ID no longer exists, it looks for one folder with the recorded name in the same place, because Craft can give a new folder a different ID. If you deleted the original and made another folder with exactly that name, aardvark uses your folder.
 - **Going back to an older version of aardvark clears the links between IDs and Craft.** The next sync finds the Craft folders again by name.
+## Adopting folders that you renamed by hand
+
+If you rename an ID folder in Finder, the index still has the old name. Commands such as `cd`, `rename` and `archive` then fail for that ID. `adopt` brings the index in line with the folder:
+
+```bash
+aardvark adopt A11.10
+```
+
+```
+A11.10  /Users/you/My Life/03_AREAS🧭/A10_19_health🏥/A11_doctors🩺/A11.10_heart_clinic
+```
+
+Without a reference, `aardvark adopt` looks for every renamed ID folder, projects included. It adopts the clear cases and lists the others.
+
+An ID is a clear case when its old folder name is gone, and one folder in the same place starts with its code. For each one, `adopt` does this:
+
+1. It takes the title from the folder name. `A11.10 Heart Clinic` and `A11.10 - Heart Clinic` both give the title `Heart Clinic`. If only capitals, spaces, underscores or the separator after the code changed, the ID keeps the title it had. A dot or dash at the start of a new title is dropped too, so `A11.10 .NET notes` gives `NET notes`.
+2. It shows you the title. Press Enter to accept it, or edit it first. There is no prompt with `--json`, or when no terminal is connected. The title is not spell-checked.
+3. It gives the folder its standard name, for example `A11.10_heart_clinic`, and updates the index.
+4. It starts a sync, so that the mirrors get the new title in the same way as after `rename`. Pass `--wait` to wait for the sync.
+
+### Folders that `adopt` leaves alone
+
+In these cases `adopt` changes nothing, tells you what it found, and exits with code 1:
+
+| What `adopt` finds | What to do |
+| --- | --- |
+| The code was changed or removed | Put the code back at the start of the folder name. The message says so if the new code belongs to another ID. |
+| The folder has a new title, and another ID in the same place has no folder with its code. The folder may be the one of that other ID, with the wrong code. | If the folder does belong to the ID whose code it has, run `aardvark adopt` with that code, for example `aardvark adopt A11.11`. If not, correct the code. |
+| Two or more folders have the code | Keep the code on one of them only. |
+| The folder with the code is a link | Put the folder itself there. A link that aardvark already has in its index keeps working. |
+| No folder has the code | Put the folder back. The ID stays in the index. |
+| The folder of an area or category was renamed or cannot be read | Put that folder back under its old name. `adopt` reports it once, and not every ID in it. |
+| Another item already has the standard name | Rename or move one of them. |
+| The folder name has no title that aardvark can use | Rename the folder. |
+
+Then run `aardvark adopt` again. If the recorded folder is still there and a second folder has the same code, `adopt` keeps the recorded one and prints a warning. The exit code is then 0.
+
+### What a sync does before you adopt
+
+A sync never adopts a folder. It leaves the items of that ID in Craft, Google Drive and Todoist as they are, and records a warning:
+
+```
+warning: craft: A11.10 was left as it is here, because its folder 'A11.10_cardiologist' was renamed, moved or deleted by hand - run `aardvark adopt A11.10`
+```
+
+If the folder of an area or category is missing, the sync leaves everything in it as it is, and gives one warning for that folder.
 
 ## Archiving an area, category or project
 
