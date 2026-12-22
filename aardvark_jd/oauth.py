@@ -24,6 +24,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from aardvark_jd import http_retry
+
 _SUCCESS_PAGE = b"""<!doctype html><html><head><meta charset="utf-8">
 <title>aardvark</title></head><body style="font-family:sans-serif;padding:3rem">
 <h1>Authorised</h1><p>aardvark has what it needs. You can close this window.</p>
@@ -124,7 +126,7 @@ def loopback_capture_code(authorizeUrlBuilder, timeoutSeconds=180):
         server.server_close()
 
     if _CallbackHandler.errorMessage:
-        raise ValueError(f"authorisation was refused: {_CallbackHandler.errorMessage}")
+        raise ValueError(f"authorisation was refused: {http_retry.clean_text(_CallbackHandler.errorMessage)}")
     if not _CallbackHandler.authCode:
         raise ValueError("no authorisation code came back from the browser - please try again")
     return _CallbackHandler.authCode, redirectUri

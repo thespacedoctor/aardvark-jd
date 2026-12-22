@@ -12,6 +12,7 @@ g
 - **ENHANCEMENT:** a sync that cannot give an item its new name leaves it alone, keeps its link, and reports it with the drift reason `not-renamed`. An expired token, a rate limit or an outage still ends that mirror's sync and is recorded as such.
 - **ENHANCEMENT:** the stored reason for a failed or incomplete sync is now short. It gives the number of items and the first message, and cuts long API responses.
 - **ENHANCEMENT:** changing `system.name` in the settings file now renames the system's root Todoist project and root Google Drive folder at the next sync, instead of creating a second one. Todoist needs one sync with this version first, to record its root project.
+- **FIXED:** the Craft connection ID, access credentials and control characters no longer appear in error messages, the log, stored drift reasons or command output. A `connect_*` or `*_sync` command that cannot reach a service now prints a clear error instead of a traceback.
 - **FIXED:** the Alfred steps where you type a title or an emoji no longer close at the first letter. This covers `add_area`, `add_category`, `add_id`, `add_project` and `set_emoji`. A description without a title can no longer be confirmed.
 - **FIXED:** a full sync now ends by updating out-of-date Todoist descriptions, so a renamed or new project links to its Craft folder after one sync instead of two.
 - **FIXED:** a Todoist project is linked as soon as it is created, so a sync that fails straight afterwards no longer leads to a second project when the item is renamed.

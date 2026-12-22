@@ -33,11 +33,15 @@ Author
 : David Young
 """
 
-from urllib.parse import quote
+import re
+from urllib.parse import quote, urlsplit
 
 import requests
 
 from aardvark_jd import http_retry
+
+# THE PARTS OF AN API URL'S PATH THAT ARE THE SAME FOR EVERY CONNECTION.
+_PUBLIC_PATH_PART = re.compile(r"links|api|v\d+", re.IGNORECASE)
 
 
 class CraftApiError(Exception):
@@ -82,6 +86,13 @@ class CraftClient(object):
         self._budget = budget or http_retry.RunBudget()
         self._announce = announce
         self._connectionInfo = None
+        # THE URL HOLDS THE CONNECTION ID, WHICH IS HALF OF A SECRET. EVERY PART OF
+        # THE PATH THAT IS NOT KNOWN TO BE PUBLIC COUNTS AS ONE, SO THAT A URL IN AN
+        # UNEXPECTED FORM IS HIDDEN RATHER THAN SHOWN.
+        self._secrets = [apiToken] + [
+            part for part in urlsplit(self.baseUrl).path.split("/")
+            if not _PUBLIC_PATH_PART.fullmatch(part)
+        ]
 
     def _request(self, method, path, **kwargs):
         """
@@ -96,14 +107,16 @@ class CraftClient(object):
 
         - ``payload`` -- the parsed JSON response body
         """
+        label = f"craft API {method} {path}"
         response = http_retry.request_with_retry(
             self._session, method, f"{self.baseUrl}{path}",
-            budget=self._budget, announce=self._announce, **kwargs
+            budget=self._budget, announce=self._announce, label=label, secrets=self._secrets, **kwargs
         )
         if not response.ok:
             raise CraftApiError(
-                f"craft API {method} {path} failed ({response.status_code}): {response.text}",
-                method=method, path=path, statusCode=response.status_code, responseText=response.text,
+                http_retry.describe_failure(label, response, self._secrets),
+                method=method, path=path, statusCode=response.status_code,
+                responseText=http_retry.clean_text(response.text, self._secrets),
             )
         if not response.content:
             return {}

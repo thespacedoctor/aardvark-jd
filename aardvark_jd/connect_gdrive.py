@@ -29,7 +29,7 @@ from urllib.parse import urlencode
 
 import requests
 
-from aardvark_jd import oauth, settings_writer
+from aardvark_jd import http_retry, oauth, settings_writer
 
 _AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -125,18 +125,19 @@ class connect_gdrive(object):
 
         - ``ValueError`` -- if the exchange fails, or carries no refresh token
         """
-        response = requests.post(_TOKEN_URL, data={
+        label = "google token exchange"
+        response = http_retry.send_cleanly(label, lambda: requests.post(_TOKEN_URL, data={
             "grant_type": "authorization_code",
             "code": authCode,
             "client_id": self.clientId,
             "client_secret": self.clientSecret,
             "redirect_uri": redirectUri,
             "code_verifier": codeVerifier,
-        })
+        }, timeout=http_retry.HTTP_TIMEOUT))
         if not response.ok:
-            raise ValueError(
-                f"google token exchange failed ({response.status_code}): {response.text}"
-            )
+            raise ValueError(http_retry.describe_failure(
+                label, response, (authCode, codeVerifier, self.clientSecret),
+            ))
         refreshToken = response.json().get("refresh_token")
         if not refreshToken:
             raise ValueError(

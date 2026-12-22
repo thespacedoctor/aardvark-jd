@@ -92,16 +92,18 @@ Options:
 
 import contextlib
 import json
+import logging
 import os
 import re
 import sys
 from typing import NamedTuple
 
+import requests
 from fundamentals import tools, times
 
 from aardvark_jd import (
     background_sync, change_dir, codes, completion, db, dropbox_ignore, folders, help_text,
-    json_output, labels, locate, paths, settings_writer,
+    http_retry, json_output, labels, locate, paths, settings_writer,
 )
 from aardvark_jd.__version__ import __version__
 from aardvark_jd.add_area import add_area
@@ -113,7 +115,10 @@ from aardvark_jd.browse import browse
 from aardvark_jd.connect_dropbox import connect_dropbox
 from aardvark_jd.connect_gdrive import connect_gdrive
 from aardvark_jd.connect_todoist import connect_todoist
+from aardvark_jd.craft_client import CraftApiError
 from aardvark_jd.craft_sync import craft_sync
+from aardvark_jd.dropbox_client import DropboxApiError
+from aardvark_jd.gdrive_client import GDriveApiError
 from aardvark_jd.gdrive_sync import gdrive_sync
 from aardvark_jd.initialiser import initialiser
 from aardvark_jd.install_alfred import install_alfred
@@ -123,6 +128,7 @@ from aardvark_jd.rename import rename
 from aardvark_jd.repair_emoji import repair_emoji
 from aardvark_jd.search import search, format_result, tree
 from aardvark_jd.set_emoji import set_emoji
+from aardvark_jd.todoist_client import TodoistApiError
 from aardvark_jd.todoist_sync import todoist_sync
 
 CLEAR_ERRORS = (
@@ -131,7 +137,19 @@ CLEAR_ERRORS = (
     folders.DomainExhaustedError,
     folders.CategoryExhaustedError,
     folders.IdExhaustedError,
+    # A SERVICE THAT COULD NOT BE REACHED, OR THAT REFUSED THE REQUEST. THE
+    # CLIENTS HAVE ALREADY REMOVED ANY SECRET FROM THE MESSAGE.
+    requests.RequestException,
+    http_retry.BackoffBudgetExhausted,
+    CraftApiError,
+    DropboxApiError,
+    GDriveApiError,
+    TodoistApiError,
 )
+
+# ARGUMENTS THAT ARE NEVER LOGGED. `apiUrl` IS ONE BECAUSE IT HOLDS THE CRAFT
+# CONNECTION ID.
+_SECRET_ARGUMENTS = frozenset({"apiUrl", "apiToken", "appSecret", "clientSecret"})
 
 
 def main(arguments=None):
@@ -197,6 +215,12 @@ def main(arguments=None):
         )
         arguments, settings, log, dbConn = su.setup()
 
+    # `urllib3` LOGS THE URL PATH, AND SO THE CRAFT CONNECTION ID, AT `DEBUG` AND,
+    # FOR A MALFORMED RESPONSE HEADER, AT `WARNING`. THE DEFAULT LOGGING SETTINGS
+    # DISABLE ITS LOGGERS, BUT `disable_existing_loggers: false` DOES NOT. THIS
+    # FOLLOWS `setup()` SO THAT THE LOGGING SETTINGS CANNOT UNDO IT.
+    logging.getLogger("urllib3").setLevel(logging.ERROR)
+
     a = {}
     for arg, val in list(arguments.items()):
         if arg[0] == "-":
@@ -204,7 +228,8 @@ def main(arguments=None):
         else:
             varname = arg.replace("<", "").replace(">", "")
         a[varname] = val
-        log.debug("%s = %s" % (varname, val))
+        shown = "[redacted]" if val and varname in _SECRET_ARGUMENTS else val
+        log.debug("%s = %s" % (varname, shown))
 
     startTime = times.get_now_sql_datetime()
     log.info("--- STARTING TO RUN THE cl_utils.py AT %s" % (startTime,))
@@ -371,6 +396,8 @@ def main(arguments=None):
                 indexDbConn.close()
 
     except CLEAR_ERRORS as error:
+        # THE USER SEES ONE LINE, SO THE LOG KEEPS WHERE IT CAME FROM.
+        log.debug("the command failed", exc_info=True)
         # THE SAME FORK AS THE "NO SYSTEM" EXIT ABOVE, AND FOR THE SAME
         # REASON. THE NON-ZERO EXIT STAYS EITHER WAY: IT IS A SECONDARY
         # SIGNAL FOR SHELL USE, WHILE ALFRED READS STDOUT REGARDLESS.

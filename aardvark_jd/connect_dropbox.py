@@ -30,7 +30,7 @@ import webbrowser
 
 import requests
 
-from aardvark_jd import settings_writer
+from aardvark_jd import http_retry, settings_writer
 
 _AUTHORIZE_URL = "https://www.dropbox.com/oauth2/authorize"
 _TOKEN_URL = "https://api.dropbox.com/oauth2/token"
@@ -118,7 +118,8 @@ class connect_dropbox(object):
 
         - ``refreshToken`` -- the long-lived refresh token
         """
-        response = requests.post(
+        label = "dropbox authorisation"
+        response = http_retry.send_cleanly(label, lambda: requests.post(
             _TOKEN_URL,
             data={
                 "code": authCode,
@@ -127,9 +128,12 @@ class connect_dropbox(object):
                 "client_secret": self.appSecret,
                 "code_verifier": codeVerifier,
             },
-        )
+            timeout=http_retry.HTTP_TIMEOUT,
+        ))
         if not response.ok:
-            raise ValueError(f"dropbox authorisation failed ({response.status_code}): {response.text}")
+            raise ValueError(http_retry.describe_failure(
+                label, response, (authCode, codeVerifier, self.appSecret),
+            ))
         payload = response.json()
         refreshToken = payload.get("refresh_token")
         if not refreshToken:

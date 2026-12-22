@@ -43,7 +43,7 @@ def test_connect_dropbox_persists_refresh_token(settingsPath, monkeypatch):
     monkeypatch.setattr("webbrowser.open", lambda url: True)
     monkeypatch.setattr(
         requests, "post",
-        lambda url, data: FakeResponse(json_body={"refresh_token": "refresh-abc", "access_token": "atok"}),
+        lambda url, data, timeout: FakeResponse(json_body={"refresh_token": "refresh-abc", "access_token": "atok"}),
     )
 
     refreshToken = connect_dropbox(
@@ -62,7 +62,7 @@ def test_connect_dropbox_raises_when_no_refresh_token_is_returned(settingsPath, 
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda prompt: "auth-code-123")
     monkeypatch.setattr("webbrowser.open", lambda url: True)
-    monkeypatch.setattr(requests, "post", lambda url, data: FakeResponse(json_body={"access_token": "atok"}))
+    monkeypatch.setattr(requests, "post", lambda url, data, timeout: FakeResponse(json_body={"access_token": "atok"}))
 
     with pytest.raises(ValueError):
         connect_dropbox(log=log, appKey="key", appSecret="secret", pathToSettingsFile=settingsPath).get()
@@ -72,7 +72,7 @@ def test_connect_dropbox_raises_on_token_exchange_failure(settingsPath, monkeypa
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda prompt: "bad-code")
     monkeypatch.setattr("webbrowser.open", lambda url: True)
-    monkeypatch.setattr(requests, "post", lambda url, data: FakeResponse(status_code=400, text="invalid_grant"))
+    monkeypatch.setattr(requests, "post", lambda url, data, timeout: FakeResponse(status_code=400, text="invalid_grant"))
 
     with pytest.raises(ValueError):
         connect_dropbox(log=log, appKey="key", appSecret="secret", pathToSettingsFile=settingsPath).get()
